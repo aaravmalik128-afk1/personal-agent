@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personal-agent"
+version = "0.1.0"
+description = "Chhota self-hosted personal agent jo Telegram pe baat karta hai (free model APIs)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Aarav Malik" }]
+# Zero hard dependencies: everything uses the Python standard library.
+# Playwright is optional and only needed for the browser_research tool.
+dependencies = []
+
+[project.optional-dependencies]
+browser = ["playwright>=1.40"]
+
+[project.scripts]
+personal-agent = "agent.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["agent*"]

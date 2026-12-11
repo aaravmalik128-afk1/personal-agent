@@ -1,0 +1,46 @@
+NOTICE
+======
+
+personal-agent is original code, written from scratch for this project.
+
+No source code from any other project is included, vendored, or copied here.
+The projects below were read for architectural ideas only (how to structure a
+self-hosted agent: a chat front end, a pluggable model layer, a small tool
+registry, and a memory file). Ideas are not copyrightable; their code is, and
+none of it is in this repository.
+
+MIT-licensed projects referenced for approach:
+
+1. OpenInstinct - Merit-Systems
+   https://github.com/Merit-Systems/OpenInstinct
+   License: MIT
+   (Self-hosted agent that runs in the owner's own account, with scheduled
+   work, a secrets vault, and per-user memory.)
+
+2. open-instinct - mariagorskikh
+   https://github.com/mariagorskikh/open-instinct
+   License: MIT (as stated by the project)
+
+3. openinstinct - samagra14
+   https://github.com/samagra14/openinstinct
+   License: MIT (as stated by the project)
+
+4. Hermes Agent - Nous Research
+   https://github.com/NousResearch/hermes-agent
+   License: MIT (per the project's repository)
+
+What this project borrowed from them, in words: the general shape of a
+personal agent (chat channel in, model in the middle, tools plus a memory
+store at the edges), keeping configuration in the environment, and keeping the
+deployment small enough for a cheap VM. The implementation, module layout,
+prompts, and tests are ours.
+
+Third-party services used at runtime (not bundled):
+
+- Telegram Bot API (https://core.telegram.org/bots/api) - message transport.
+- Google Gemini API (https://ai.google.dev) - optional model provider.
+- OpenRouter (https://openrouter.ai) - optional model provider.
+- Playwright (https://playwright.dev, Apache-2.0) - optional, only if the
+  browser_research tool is used; installed by the operator, not bundled.
+
+If you redistribute this project, keep this file and the LICENSE.
