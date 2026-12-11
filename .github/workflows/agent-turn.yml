@@ -1,0 +1,95 @@
+name: agent-turn
+
+# Har run = ek agent turn. Model + tools yahan chalte hain aur jawab Telegram pe
+# seedha jaata hai.
+#
+# Primary path: cron har 5 minute pe job chalata hai, job khud Telegram se
+# getUpdates karta hai, jo naya mila use process karta hai, aur band ho jaata
+# hai. Koi server, koi webhook, koi public URL nahi.
+#
+# Optional fast path: dispatcher (VM pe) repository_dispatch fire karta hai,
+# phir wahi run sirf us ek update ko process karta hai.
+
+on:
+  # Primary path. GitHub ka minimum 5 minute hai.
+  schedule:
+    - cron: "*/5 * * * *"
+
+  # Optional fast path (dispatcher chalao to).
+  repository_dispatch:
+    types: [agent-turn]
+
+  # Manual run. update_id khaali = normal poll.
+  workflow_dispatch:
+    inputs:
+      update_id:
+        description: "Sirf ek update_id process karo (khaali = poll)"
+        required: false
+        default: ""
+
+# Sirf padhne ka haq. Ye workflow repo me kuch likhta nahi hai.
+permissions:
+  contents: read
+
+# Do runs ek saath na chalein, warna dono ek hi message utha lenge. Ek chal
+# raha ho to doosra wait karta hai (cancel nahi hota).
+concurrency:
+  group: agent-turn
+  cancel-in-progress: false
+
+jobs:
+  turn:
+    runs-on: ubuntu-latest
+    # GitHub ka ceiling 6 ghante hai; humein 10 minute bhi bahut hai.
+    timeout-minutes: 10
+
+    steps:
+      # Public repo me secrets sirf tab safe hain jab fork ke pull_request
+      # events pe workflow na chale. Upar `on:` me pull_request hai hi nahi;
+      # ye step us baat ko explicit rakhta hai - koi trigger jodne se pehle
+      # ise padho.
+      - name: Refuse pull_request events
+        if: github.event_name == 'pull_request'
+        run: |
+          echo "pull_request events must never run this workflow (fork PRs can read secrets)."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Zero dependencies hain, isliye pip install nahi chahiye.
+      # (Playwright chahiye to yahan `pip install playwright && playwright
+      #  install --with-deps chromium` jodo - run time 1-2 min badh jaayega.)
+
+      - name: Poll Telegram, ya ek dispatched update process karo
+        env:
+          UPDATE_ID: ${{ github.event.client_payload.update_id || inputs.update_id }}
+          # ---- secrets (Settings -> Secrets and variables -> Actions) ----
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALLOWED_CHAT_IDS: ${{ secrets.TELEGRAM_ALLOWED_CHAT_IDS }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          # ---- repo variables (public, secret nahi) ----
+          MODEL_PROVIDER: ${{ vars.MODEL_PROVIDER || 'gemini' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+          MAX_STEPS: ${{ vars.MAX_STEPS || '6' }}
+          LOG_LEVEL: ${{ vars.LOG_LEVEL || 'INFO' }}
+          LOG_FORMAT: json
+          WORKSPACE_DIR: ./workspace
+        run: |
+          if [ -n "$UPDATE_ID" ]; then
+            echo "dispatched update: $UPDATE_ID"
+            python -m agent.jobs.turn
+          else
+            python -m agent.jobs.poll
+          fi
+
+      # Yaad rakho: file tools per-run hain. Permanent cheez memory me daalo.

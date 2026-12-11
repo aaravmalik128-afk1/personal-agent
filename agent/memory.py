@@ -44,6 +44,37 @@ def _tokens(text: str) -> list[str]:
     return [t.lower() for t in WORD_RE.findall(text or "") if len(t) > 1]
 
 
+def rank_entries(entries: list[MemoryEntry], query: str, limit: int = 5) -> list[MemoryEntry]:
+    """Keyword scoring: jitne zyada words mile utna achha, phir count.
+
+    Pure function - file store aur Supabase store dono isi ko use karte hain.
+    Tie-break `entry.index` se hota hai (bada index = naya entry jeetta hai),
+    isliye entries purane-se-naye order me honi chahiye.
+    """
+    wanted = _tokens(query)
+    if not wanted or limit <= 0:
+        return []
+    scored: list[tuple[float, int, MemoryEntry]] = []
+    for entry in entries:
+        haystack = f"{entry.text} {' '.join(entry.tags)}".lower()
+        hits = 0
+        missing = 0
+        for word in wanted:
+            count = haystack.count(word)
+            if count:
+                hits += count
+            else:
+                missing += 1
+        if missing == len(wanted):
+            continue
+        score = (len(wanted) - missing) * 10 + hits
+        if missing:
+            score -= 5
+        scored.append((float(score), entry.index, entry))
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in scored[:limit]]
+
+
 class MemoryStore:
     """Append + search ek hi file pe. Thread-safe (ek process ke andar)."""
 
@@ -128,31 +159,8 @@ class MemoryStore:
         return self.entries()[-limit:]
 
     def search(self, query: str, limit: int = 5) -> list[MemoryEntry]:
-        """Keyword search. Saare words mile to hi hit, warna score 0."""
-        wanted = _tokens(query)
-        if not wanted or limit <= 0:
-            return []
-        scored: list[tuple[float, int, MemoryEntry]] = []
-        entries = self.entries()
-        for entry in entries:
-            haystack = f"{entry.text} {' '.join(entry.tags)}".lower()
-            hits = 0
-            missing = 0
-            for word in wanted:
-                count = haystack.count(word)
-                if count:
-                    hits += count
-                else:
-                    missing += 1
-            if missing == len(wanted):
-                continue
-            # Jitne zyada words mile, utna achha; phir kitni baar mila.
-            score = (len(wanted) - missing) * 10 + hits
-            if missing:
-                score -= 5
-            scored.append((float(score), entry.index, entry))
-        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return [item[2] for item in scored[:limit]]
+        """Keyword search (scoring `rank_entries` me hai)."""
+        return rank_entries(self.entries(), query, limit)
 
     def stats(self) -> dict[str, int]:
         entries = self.entries()

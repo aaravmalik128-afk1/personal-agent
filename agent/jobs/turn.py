@@ -1,0 +1,326 @@
+"""Ek agent turn - GitHub Actions ke andar.
+
+Flow:
+  1. `inbox` se ek row claim karo (dispatcher ne wahan likha tha)
+  2. `conversations` se us chat ki history + pending confirmation laao
+  3. v1 ka AgentRuntime chalao (same tools, same safety gate)
+  4. jawab Telegram pe bhejo
+  5. history/pending wapas `conversations` me likho, inbox row delete karo
+
+Kuch bhi model-related yahan nahi hota; dispatcher sirf dispatch karta hai.
+
+Chalane ke tareeke:
+    python -m agent.jobs.turn              # UPDATE_ID env se ek row
+    python -m agent.jobs.turn --drain      # jo bhi pending ho, sabse purana pehle
+
+UPDATE_ID na mile to drain hi hota hai (scheduled run ke liye yahi chahiye).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from dataclasses import dataclass
+from typing import Any, Mapping, Sequence
+
+from ..bot import CONFIRM_KEYBOARD
+from ..config import Config, ConfigError
+from ..logs import log_event, setup_logging
+from ..memory import MemoryStore
+from ..models import build_provider
+from ..models.base import ModelError, Provider
+from ..runtime import AgentReply, AgentRuntime
+from ..store import (
+    INBOX_TABLE,
+    ConversationState,
+    ConversationStore,
+    SupabaseMemory,
+)
+from ..supabase import SupabaseClient, SupabaseError
+from ..telegram import TelegramClient, TelegramError, split_message
+from ..tools import build_default_registry
+
+DRAIN_BATCH = 5
+
+
+@dataclass
+class JobContext:
+    config: Config
+    supabase: SupabaseClient
+    conversations: ConversationStore
+    memory: SupabaseMemory
+    telegram: Any
+    runtime: AgentRuntime
+    logger: logging.Logger
+
+
+def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) -> JobContext:
+    """Env se poora context banao. Tests isi ko fake telegram/store ke saath use karte hain."""
+    values = dict(os.environ if env is None else env)
+    config = Config.from_mapping(values)
+    config.validate(require_telegram=True)
+    config.prepare()
+
+    supabase = SupabaseClient(
+        values.get("SUPABASE_URL", ""),
+        values.get("SUPABASE_SERVICE_KEY", ""),
+        timeout=float(values.get("SUPABASE_TIMEOUT") or 20),
+    )
+    conversations = ConversationStore(supabase)
+    memory = SupabaseMemory(supabase)
+    provider: Provider = build_provider(config)
+    registry = build_default_registry(
+        workspace=config.workspace_dir,
+        memory=memory,  # type: ignore[arg-type] - same interface as MemoryStore
+        extra_confirm=config.extra_confirm_tools,
+    )
+    runtime = AgentRuntime(
+        provider=provider,
+        registry=registry,
+        memory=memory,  # type: ignore[arg-type]
+        max_steps=config.max_steps,
+        history_limit=config.history_limit,
+        memory_in_prompt=config.memory_in_prompt,
+    )
+    telegram = telegram or TelegramClient(config.telegram_bot_token, timeout=30)
+    return JobContext(
+        config=config,
+        supabase=supabase,
+        conversations=conversations,
+        memory=memory,
+        telegram=telegram,
+        runtime=runtime,
+        logger=logging.getLogger("agent.job"),
+    )
+
+
+# --------------------------------------------------------------------- inbox
+def fetch_row(ctx: JobContext, update_id: int) -> dict[str, Any] | None:
+    rows = ctx.supabase.select(
+        INBOX_TABLE,
+        {"update_id": f"eq.{int(update_id)}", "select": "*", "limit": "1"},
+    )
+    return rows[0] if rows else None
+
+
+def claim_row(ctx: JobContext, row: dict[str, Any]) -> bool:
+    """Row ko atomically claim karo. Doosra run pehle claim kar chuka to False."""
+    claimed = ctx.supabase.update(
+        INBOX_TABLE,
+        {"id": f"eq.{row['id']}", "processed": "eq.false"},
+        {"processed": True},
+    )
+    return bool(claimed)
+
+
+def release_row(ctx: JobContext, row: dict[str, Any]) -> None:
+    """Fail hone pe row wapas khol do, taaki drain dobara try kar sake."""
+    try:
+        ctx.supabase.update(INBOX_TABLE, {"id": f"eq.{row['id']}"}, {"processed": False})
+    except SupabaseError as exc:  # pragma: no cover - best effort
+        log_event(ctx.logger, "release_failed", error=str(exc))
+
+
+def delete_row(ctx: JobContext, row: dict[str, Any]) -> None:
+    try:
+        ctx.supabase.delete(INBOX_TABLE, {"id": f"eq.{row['id']}"})
+    except SupabaseError as exc:  # pragma: no cover - best effort
+        log_event(ctx.logger, "inbox_delete_failed", error=str(exc))
+
+
+def pending_rows(ctx: JobContext, limit: int = DRAIN_BATCH) -> list[dict[str, Any]]:
+    return ctx.supabase.select(
+        INBOX_TABLE,
+        {
+            "processed": "eq.false",
+            "select": "id,update_id,chat_id,kind,text,callback_data",
+            "order": "id.asc",
+            "limit": str(limit),
+        },
+    )
+
+
+# ---------------------------------------------------------------------- send
+def send_reply(ctx: JobContext, chat_id: int, reply: AgentReply) -> None:
+    markup = CONFIRM_KEYBOARD if reply.pending is not None else None
+    chunks = split_message(reply.text) or ["(khaali jawab)"]
+    for index, chunk in enumerate(chunks):
+        last = index == len(chunks) - 1
+        ctx.telegram.send_message(chat_id, chunk, reply_markup=markup if last else None)
+
+
+# --------------------------------------------------------------------- turn
+def conversation_turn(
+    ctx: JobContext,
+    chat_id: int,
+    update_id: int,
+    kind: str = "message",
+    text: str = "",
+    callback_data: str | None = None,
+) -> tuple[str, AgentReply | None]:
+    """Ek turn chalao aur state save karo. Status: ok | duplicate | model-error | send-failed.
+
+    Inbox wala raasta (dispatcher) aur polling wala raasta - dono yahi use karte hain.
+    """
+    state: ConversationState = ctx.conversations.load(chat_id)
+    if update_id and update_id <= state.last_update_id:
+        log_event(ctx.logger, "duplicate_update", update_id=update_id, last=state.last_update_id)
+        return "duplicate", None
+
+    ctx.runtime.import_history(chat_id, state.messages)
+    ctx.runtime.import_pending(chat_id, state.pending)
+
+    try:
+        if kind == "callback":
+            approved = str(callback_data or "") == "confirm:yes"
+            reply = ctx.runtime.handle_confirmation(chat_id, approved)
+        else:
+            reply = ctx.runtime.handle_user_message(chat_id, str(text or ""))
+    except ModelError as exc:
+        log_event(ctx.logger, "model_error", chat_id=chat_id, error=str(exc))
+        # History bacha lo (user ka message usme hai), phir user ko batao.
+        ctx.conversations.save(
+            chat_id,
+            ctx.runtime.history(chat_id),
+            ctx.runtime.export_pending(chat_id),
+            update_id,
+        )
+        try:
+            ctx.telegram.send_message(chat_id, f"Model se baat nahi bani: {exc}")
+        except TelegramError as send_exc:
+            log_event(ctx.logger, "send_failed", error=str(send_exc))
+            return "model-error-send-failed", None
+        return "model-error", None
+
+    try:
+        send_reply(ctx, chat_id, reply)
+    except TelegramError as exc:
+        log_event(ctx.logger, "send_failed", chat_id=chat_id, error=str(exc))
+        return "send-failed", None
+
+    ctx.conversations.save(
+        chat_id,
+        ctx.runtime.history(chat_id),
+        ctx.runtime.export_pending(chat_id),
+        update_id,
+    )
+    log_event(
+        ctx.logger,
+        "turn_ok",
+        chat_id=chat_id,
+        update_id=update_id,
+        kind=kind,
+        pending=reply.pending is not None,
+        chars=len(reply.text),
+    )
+    return "ok", reply
+
+
+def process_row(ctx: JobContext, row: dict[str, Any]) -> str:
+    """Ek inbox row process karo (dispatcher ka fast path)."""
+    chat_id = int(row.get("chat_id") or 0)
+    update_id = int(row.get("update_id") or 0)
+
+    if chat_id not in ctx.config.allowed_chat_ids:
+        log_event(ctx.logger, "blocked_chat", chat_id=chat_id, update_id=update_id)
+        delete_row(ctx, row)
+        return "blocked"
+
+    if not claim_row(ctx, row):
+        log_event(ctx.logger, "already_claimed", update_id=update_id)
+        return "already-claimed"
+
+    status, _reply = conversation_turn(
+        ctx,
+        chat_id,
+        update_id,
+        kind=str(row.get("kind") or "message"),
+        text=str(row.get("text") or ""),
+        callback_data=row.get("callback_data"),
+    )
+    if status == "send-failed":
+        release_row(ctx, row)
+        return status
+    delete_row(ctx, row)
+    return status
+
+
+def process_update(ctx: JobContext, row: dict[str, Any]) -> str:
+    """Ek getUpdates wala update process karo (polling - primary path)."""
+    chat_id = int(row.get("chat_id") or 0)
+    if chat_id not in ctx.config.allowed_chat_ids:
+        log_event(ctx.logger, "blocked_chat", chat_id=chat_id, update_id=row.get("update_id"))
+        return "blocked"
+    status, _reply = conversation_turn(
+        ctx,
+        chat_id,
+        int(row.get("update_id") or 0),
+        kind=str(row.get("kind") or "message"),
+        text=str(row.get("text") or ""),
+        callback_data=row.get("callback_data"),
+    )
+    return status
+
+
+def run(env: Mapping[str, str] | None = None, update_id: int | None = None, drain: bool = False) -> int:
+    values = dict(os.environ if env is None else env)
+    setup_logging(values.get("LOG_LEVEL", "INFO"), values.get("LOG_FORMAT", "json"))
+    logger = logging.getLogger("agent.job")
+
+    try:
+        ctx = build_context(values)
+    except (ConfigError, ModelError, SupabaseError) as exc:
+        log_event(logger, "job_setup_failed", error=str(exc))
+        print(f"setup failed: {exc}", file=sys.stderr)
+        return 2
+
+    if update_id is None:
+        raw = (values.get("UPDATE_ID") or "").strip()
+        if raw.isdigit():
+            update_id = int(raw)
+
+    if update_id is not None:
+        row = fetch_row(ctx, update_id)
+        if row is None:
+            log_event(logger, "inbox_row_missing", update_id=update_id)
+            return 0
+        status = process_row(ctx, row)
+        return 0 if status in {"ok", "duplicate", "already-claimed", "blocked", "model-error"} else 1
+
+    rows = pending_rows(ctx, DRAIN_BATCH)
+    log_event(logger, "drain_start", rows=len(rows))
+    failures = 0
+    for row in rows:
+        status = process_row(ctx, row)
+        if status not in {"ok", "duplicate", "already-claimed", "blocked", "model-error"}:
+            failures += 1
+    return 1 if failures else 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="agent.jobs.turn", description="Ek agent turn chalao.")
+    parser.add_argument("--drain", action="store_true", help="jo bhi pending hai, sab chalao")
+    parser.add_argument("--update-id", type=int, default=None, help="sirf ye update process karo")
+    parser.add_argument("--print-config", action="store_true", help="config summary print karo")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.print_config:
+        values = dict(os.environ)
+        try:
+            config = Config.from_mapping(values)
+        except ConfigError as exc:
+            print(f"config error: {exc}", file=sys.stderr)
+            return 2
+        info = config.summary()
+        info["mode"] = "drain" if args.drain else "single"
+        print(json.dumps(info, indent=2, ensure_ascii=False))
+        return 0
+
+    return run(update_id=args.update_id, drain=args.drain)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

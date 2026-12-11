@@ -10,7 +10,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Mapping
 
 MAX_MESSAGE_CHARS = 4000  # Telegram limit 4096, thoda margin
 
@@ -38,6 +38,50 @@ def split_message(text: str, limit: int = MAX_MESSAGE_CHARS) -> list[str]:
     if remaining:
         chunks.append(remaining)
     return chunks
+
+
+def normalise_update(update: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Telegram update -> wahi chhota dict jo worker ko chahiye.
+
+    Sirf text messages aur inline-button (callback_query) chalte hain. Baaki
+    (photo, voice, sticker...) ke liye None.
+    """
+    try:
+        update_id = int(update.get("update_id"))
+    except (TypeError, ValueError):
+        return None
+
+    message = update.get("message")
+    if isinstance(message, Mapping):
+        chat = message.get("chat") or {}
+        chat_id = chat.get("id")
+        text = message.get("text")
+        if chat_id is None or not isinstance(text, str) or not text.strip():
+            return None
+        return {
+            "update_id": update_id,
+            "chat_id": int(chat_id),
+            "kind": "message",
+            "text": text[:8000],
+            "callback_data": None,
+        }
+
+    callback = update.get("callback_query")
+    if isinstance(callback, Mapping):
+        cb_message = callback.get("message") or {}
+        chat = cb_message.get("chat") or {}
+        chat_id = chat.get("id")
+        data = callback.get("data")
+        if chat_id is None or not isinstance(data, str):
+            return None
+        return {
+            "update_id": update_id,
+            "chat_id": int(chat_id),
+            "kind": "callback",
+            "text": None,
+            "callback_data": data[:200],
+        }
+    return None
 
 
 class TelegramClient:

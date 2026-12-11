@@ -1,0 +1,29 @@
+[Unit]
+Description=personal-agent dispatcher (Telegram webhook -> GitHub Actions)
+Documentation=file://__APP_DIR__/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__RUN_USER__
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=__APP_DIR__/.env
+ExecStart=__APP_DIR__/.venv/bin/python -m dispatcher.main
+Restart=always
+RestartSec=3
+TimeoutStopSec=10
+
+# Dispatcher ke paas service key nahi hoti - sirf anon key (insert-only) aur
+# ek fine-grained GitHub token. Phir bhi kam haq:
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=__APP_DIR__
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

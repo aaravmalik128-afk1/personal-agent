@@ -106,6 +106,33 @@ class AgentRuntime:
     def has_pending(self, chat_id: int) -> bool:
         return chat_id in self._pending
 
+    # ---------------------------------------------- state in/out (v2: Supabase)
+    def import_history(self, chat_id: int, messages: Sequence[Message]) -> None:
+        """Store se history laao (v2 me Supabase; v1 me process ke andar)."""
+        self._history[chat_id] = list(messages)
+
+    def export_pending(self, chat_id: int) -> dict | None:
+        """Pending confirmation ko JSON-safe dict me badlo."""
+        pending = self._pending.get(chat_id)
+        if pending is None:
+            return None
+        return {
+            "call": _call_to_dict(pending.call),
+            "queue": [_call_to_dict(call) for call in pending.queue],
+            "question": pending.question,
+        }
+
+    def import_pending(self, chat_id: int, data: dict | None) -> None:
+        """Dict se pending confirmation wapas banao."""
+        if not data:
+            self._pending.pop(chat_id, None)
+            return
+        self._pending[chat_id] = PendingConfirmation(
+            call=_call_from_dict(data.get("call") or {}),
+            queue=[_call_from_dict(raw) for raw in (data.get("queue") or [])],
+            question=str(data.get("question") or ""),
+        )
+
     def _trim(self, history: list[Message]) -> None:
         """Purane turns kaato, par tool-call pair kabhi aadha mat kaato."""
         while len(history) > self.history_limit:
@@ -226,6 +253,18 @@ class AgentRuntime:
         lines.append(args_text)
         lines.append("Chalau? (Haan / Nahi)")
         return "\n".join(lines)
+
+
+def _call_to_dict(call: ToolCall) -> dict:
+    return {"id": call.id, "name": call.name, "arguments": dict(call.arguments or {})}
+
+
+def _call_from_dict(raw: dict) -> ToolCall:
+    return ToolCall(
+        id=str(raw.get("id") or "call_unknown"),
+        name=str(raw.get("name") or ""),
+        arguments=dict(raw.get("arguments") or {}),
+    )
 
 
 def _short_args(arguments: dict) -> dict:
