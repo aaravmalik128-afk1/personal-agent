@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol, Sequence, runtime_checkable
 
 
@@ -31,6 +32,10 @@ class ToolCall:
     arguments: dict[str, Any] = field(default_factory=dict)
 
 
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
 @dataclass
 class Message:
     """Ek conversation message. role: user | assistant | tool."""
@@ -40,18 +45,21 @@ class Message:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: str | None = None
     tool_name: str | None = None
+    ts: str = ""
 
     @classmethod
     def user(cls, text: str) -> "Message":
-        return cls(role="user", text=text)
+        return cls(role="user", text=text, ts=now_iso())
 
     @classmethod
     def assistant(cls, text: str = "", tool_calls: Sequence[ToolCall] | None = None) -> "Message":
-        return cls(role="assistant", text=text, tool_calls=list(tool_calls or []))
+        return cls(role="assistant", text=text, tool_calls=list(tool_calls or []), ts=now_iso())
 
     @classmethod
     def tool_result(cls, call: ToolCall, content: str) -> "Message":
-        return cls(role="tool", text=content, tool_call_id=call.id, tool_name=call.name)
+        return cls(
+            role="tool", text=content, tool_call_id=call.id, tool_name=call.name, ts=now_iso()
+        )
 
 
 @dataclass

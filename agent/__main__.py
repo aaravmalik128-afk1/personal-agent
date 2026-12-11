@@ -12,6 +12,7 @@ from .bot import Bot
 from .config import Config, ConfigError
 from .logs import log_event, setup_logging
 from .memory import MemoryStore
+from .recall import Document, Recaller
 from .models import build_provider
 from .models.base import ModelError
 from .runtime import AgentRuntime, load_system_prompt
@@ -39,10 +40,18 @@ def build_parser() -> argparse.ArgumentParser:
 def build_runtime(config: Config, provider=None) -> AgentRuntime:
     """Config se poora runtime banao (tests bhi isi ko use karte hain)."""
     memory = MemoryStore(config.memory_file)
+    # v1 me history process ke andar hai (file me nahi), isliye recall sirf notes
+    # pe chalta hai - current chat ki baat model ko prompt me pehle se milti hai.
+    recaller = Recaller(
+        notes_provider=lambda: [
+            Document(kind="note", text=entry.text, ts=entry.ts) for entry in memory.entries()
+        ]
+    )
     registry = build_default_registry(
         workspace=config.workspace_dir,
         memory=memory,
         extra_confirm=config.extra_confirm_tools,
+        recaller=recaller,
     )
     provider = provider or build_provider(config)
     system_prompt = load_system_prompt(config.system_prompt_file)

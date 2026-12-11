@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from ..memory import MemoryStore
+from ..recall import Recaller, format_hits
 from .base import SIDE_EFFECT_LOCAL_WRITE, SIDE_EFFECT_READ, Tool, ToolResult
 
+SCOPES = {"all", "notes", "chats"}
 
-def build_memory_tools(store: MemoryStore) -> list[Tool]:
+
+def build_memory_tools(store: MemoryStore, recaller: Recaller | None = None) -> list[Tool]:
     def memory_append(args: dict) -> ToolResult:
         text = args.get("text", "")
         if not text or not text.strip():
@@ -20,6 +23,15 @@ def build_memory_tools(store: MemoryStore) -> list[Tool]:
         query = args.get("query", "")
         limit = int(args.get("limit") or 5)
         limit = max(1, min(limit, 20))
+        scope = str(args.get("scope") or "all").strip().lower()
+        if scope not in SCOPES:
+            scope = "all"
+
+        if recaller is not None:
+            hits = recaller.search(query, limit=limit, scope=scope)
+            return ToolResult.success(format_hits(hits, query))
+
+        # recaller na ho to purana behaviour: sirf notes.
         hits = store.search(query, limit=limit)
         if not hits:
             return ToolResult.success(f"'{query}' ke liye memory me kuch nahi mila.")
@@ -62,12 +74,16 @@ def build_memory_tools(store: MemoryStore) -> list[Tool]:
         ),
         Tool(
             name="memory_search",
-            description="Purani memory me keyword se dhoondho.",
+            description=(
+                "Apni yaad aur purani baaton me keyword se dhoondho. "
+                "scope: all (default) | notes (sirf likhi hui yaadein) | chats (sirf purane messages)."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "kya dhoondhna hai"},
-                    "limit": {"type": "integer", "description": "default 5"},
+                    "limit": {"type": "integer", "description": "default 5, max 20"},
+                    "scope": {"type": "string", "description": "all | notes | chats"},
                 },
                 "required": ["query"],
             },

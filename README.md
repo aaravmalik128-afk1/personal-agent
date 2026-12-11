@@ -172,6 +172,22 @@ Long polling hai, isliye public IP / domain / SSL ki zarurat nahi. Memory
 optional), `file_read` / `file_write` / `file_list` (sirf workspace ke andar),
 `memory_append` / `memory_search` / `memory_recent`.
 
+## Memory aur recall
+
+Do tarah ki cheezein yaad rehti hain:
+
+- **Notes** (`memory_entries`) - jo agent ne khud `memory_append` se likha.
+- **Purani baatein** (`conversations`) - user ke messages aur agent ke jawab.
+
+`memory_search` dono me ek saath dhoondhta hai (`scope`: `all`, `notes`,
+`chats`). Ranking simple aur explainable hai: kitne query words mile (aadhe se
+zyada chahiye), kitni baar mile, source ka weight (note > user message > agent
+message), aur thodi recency (7 din ke andar +1.5, 30 din ke andar +0.7). Koi
+embedding nahi - free tier pe chalta rehna chahiye.
+
+v1 me history process ke andar rehti hai, isliye wahan recall sirf notes pe
+chalta hai; current chat ki baat model ko prompt me pehle se milti hai.
+
 ## Safety
 
 - **Public repo, isliye:** workflow `pull_request` pe kabhi nahi chalta. Fork se
@@ -205,7 +221,7 @@ optional), `file_read` / `file_write` / `file_list` (sirf workspace ke andar),
 python3 -m unittest discover -s tests -t . -v
 ```
 
-146 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
+166 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
 Supabase nakli). Cover: memory, tool dispatch, workspace sandbox, confirmation
 gate, poora turn, allowlist, commands, config, Supabase client, store
 serialization, dispatcher webhook, worker ka turn, aur poll mode (offset,
@@ -219,6 +235,7 @@ agent/
   config.py         .env + env -> Config
   logs.py           JSON structured logging
   memory.py         file memory + shared keyword scoring
+  recall.py         notes + purani baatein, ek ranking
   runtime.py        model <-> tools loop, confirmation gate, state in/out
   telegram.py       Bot API client + update normaliser
   bot.py            v1: updates -> runtime -> jawab
@@ -233,7 +250,7 @@ dispatcher/main.py  optional fast path: webhook -> repository_dispatch
 db/schema.sql       Supabase tables + RLS
 .github/workflows/agent-turn.yml
 deploy/             systemd units (v1 + dispatcher)
-tests/              146 tests
+tests/              166 tests
 install.sh          v1 one-command install
 Dockerfile          v1 container
 ```

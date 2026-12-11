@@ -13,6 +13,7 @@ from typing import Any, Sequence
 
 from .memory import MemoryEntry, rank_entries
 from .models.base import Message, ToolCall
+from .recall import Document
 from .supabase import SupabaseClient
 
 CONVERSATIONS_TABLE = "conversations"
@@ -35,6 +36,7 @@ def message_to_dict(message: Message) -> dict[str, Any]:
         ],
         "tool_call_id": message.tool_call_id,
         "tool_name": message.tool_name,
+        "ts": message.ts or None,
     }
 
 
@@ -54,6 +56,7 @@ def dict_to_message(raw: dict[str, Any]) -> Message:
         tool_calls=calls,
         tool_call_id=raw.get("tool_call_id"),
         tool_name=raw.get("tool_name"),
+        ts=str(raw.get("ts") or ""),
     )
 
 
@@ -101,6 +104,32 @@ class ConversationStore:
             "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         self.client.insert(self.table, row, on_conflict="chat_id")
+
+
+    def documents(self, limit_chats: int = 20) -> list[Document]:
+        """Purani baatein recall ke liye (tool messages chhod ke)."""
+        rows = self.client.select(
+            self.table,
+            {"select": "chat_id,messages,updated_at", "order": "updated_at.desc", "limit": str(limit_chats)},
+        )
+        documents: list[Document] = []
+        for row in reversed(rows):  # purana pehle, taaki ordering stable rahe
+            fallback_ts = str(row.get("updated_at") or "")
+            for raw in row.get("messages") or []:
+                if not isinstance(raw, dict):
+                    continue
+                message = dict_to_message(raw)
+                if message.role == "tool" or not (message.text or "").strip():
+                    continue
+                documents.append(
+                    Document(
+                        kind="chat",
+                        text=message.text,
+                        ts=message.ts or fallback_ts,
+                        role=message.role,
+                    )
+                )
+        return documents
 
 
 # -------------------------------------------------------------------- memory

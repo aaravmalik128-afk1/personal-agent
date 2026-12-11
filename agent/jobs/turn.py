@@ -30,6 +30,7 @@ from ..bot import CONFIRM_KEYBOARD
 from ..config import Config, ConfigError
 from ..logs import log_event, setup_logging
 from ..memory import MemoryStore
+from ..recall import Document, Recaller
 from ..models import build_provider
 from ..models.base import ModelError, Provider
 from ..runtime import AgentReply, AgentRuntime
@@ -72,10 +73,18 @@ def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) ->
     conversations = ConversationStore(supabase)
     memory = SupabaseMemory(supabase)
     provider: Provider = build_provider(config)
+    # Recall: notes (memory_entries) + purane chats (conversations), ek ranking.
+    recaller = Recaller(
+        notes_provider=lambda: [
+            Document(kind="note", text=entry.text, ts=entry.ts) for entry in memory.entries()
+        ],
+        chats_provider=lambda: conversations.documents(),
+    )
     registry = build_default_registry(
         workspace=config.workspace_dir,
         memory=memory,  # type: ignore[arg-type] - same interface as MemoryStore
         extra_confirm=config.extra_confirm_tools,
+        recaller=recaller,
     )
     runtime = AgentRuntime(
         provider=provider,
