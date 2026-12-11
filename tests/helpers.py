@@ -114,11 +114,18 @@ class FakeSupabase:
 
 
 class FakeTelegram:
-    """TelegramClient jaisa `send_message`."""
+    """TelegramClient jaisa `send_message` + file download."""
 
-    def __init__(self, fail: bool = False) -> None:
+    def __init__(
+        self,
+        fail: bool = False,
+        files: dict[str, bytes] | None = None,
+        fail_files: bool = False,
+    ) -> None:
         self.sent: list[dict[str, Any]] = []
         self.fail = fail
+        self.files = dict(files or {})
+        self.fail_files = fail_files
 
     def send_message(self, chat_id: int, text: str, reply_markup: Any = None, parse_mode: Any = None):
         if self.fail:
@@ -127,6 +134,20 @@ class FakeTelegram:
             raise TelegramError("sendMessage: fake failure")
         self.sent.append({"chat_id": chat_id, "text": text, "reply_markup": reply_markup})
         return {"message_id": len(self.sent)}
+
+    def get_file(self, file_id: str) -> str:
+        from agent.telegram import TelegramError
+
+        if self.fail_files or file_id not in self.files:
+            raise TelegramError("getFile: fake failure")
+        return f"fake/{file_id}"
+
+    def download_file(self, file_path: str, limit: int = 20 * 1024 * 1024) -> bytes:
+        from agent.telegram import TelegramError
+
+        if self.fail_files:
+            raise TelegramError("download: fake failure")
+        return self.files.get(file_path.rsplit("/", 1)[-1], b"")
 
     @property
     def last_text(self) -> str:

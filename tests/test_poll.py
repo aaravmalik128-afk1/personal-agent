@@ -149,7 +149,7 @@ class PollRunTest(PollTestBase):
         self.assertIn("private", telegram.sent[0]["text"].lower())
         self.assertEqual(BotState(fake).get("telegram_offset"), 201)
 
-    def test_photo_update_is_skipped(self) -> None:
+    def test_photo_without_media_support_gets_a_clear_reply(self) -> None:
         photo = {
             "update_id": 300,
             "message": {"message_id": 3, "chat": {"id": CHAT}, "photo": [{"file_id": "x"}]},
@@ -158,7 +158,8 @@ class PollRunTest(PollTestBase):
         ctx, fake, provider = self.make_ctx(telegram, [ModelReply(text="nahi")])
         code = self.run_poll(ctx, fake)
         self.assertEqual(code, 0)
-        self.assertEqual(telegram.sent, [])
+        self.assertIn("support nahi", telegram.last_text)
+        self.assertEqual(provider.calls, [], "media ke liye text model call nahi hona chahiye")
         self.assertEqual(BotState(fake).get("telegram_offset"), 301)
 
     def test_callback_confirmation_round_trip(self) -> None:

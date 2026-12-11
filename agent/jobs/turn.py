@@ -34,7 +34,14 @@ from ..memory import MemoryStore
 from ..recall import Document, Recaller
 from ..models import build_provider
 from ..policy import TIER_STRANGER, Policy, build_policy, stranger_reply
-from ..models.base import ModelError, Provider
+from ..media import (
+    MediaTooBig,
+    MediaUnsupported,
+    describe_photo,
+    provider_supports_media,
+    transcribe_voice,
+)
+from ..models.base import Message, ModelError, Provider
 from ..runtime import AgentReply, AgentRuntime
 from ..store import (
     INBOX_TABLE,
@@ -225,6 +232,42 @@ def handle_stranger(ctx: JobContext, row: dict[str, Any]) -> str:
     return "stranger"
 
 
+# --------------------------------------------------------------------- media
+MEDIA_UNSUPPORTED_REPLY = (
+    "Voice note aur photo abhi support nahi karta. MODEL_PROVIDER=gemini rakho "
+    "to dono chal jaayenge, ya phir text me likh do."
+)
+
+
+def prepare_media(
+    ctx: JobContext, kind: str, file_id: str, caption: str, mime_type: str
+) -> tuple[str | None, str | None]:
+    """(text jo runtime ko jaaye, ya seedha jawab). Ek hi jagah media logic."""
+    provider = ctx.runtime.provider
+    if not provider_supports_media(provider):
+        return None, MEDIA_UNSUPPORTED_REPLY
+    try:
+        file_path = ctx.telegram.get_file(file_id)
+        data = ctx.telegram.download_file(file_path)
+    except TelegramError as exc:
+        log_event(ctx.logger, "media_download_failed", kind=kind, error=str(exc))
+        return None, f"File download nahi hui: {exc}"
+    try:
+        if kind == "voice":
+            transcript = transcribe_voice(provider, data, mime_type or "audio/ogg")
+            if not transcript:
+                return None, "Voice note khaali lagta hai - kuch sunai nahi diya."
+            return f"[voice note] {transcript}", None
+        return None, describe_photo(provider, data, mime_type or "image/jpeg", caption or "")
+    except (MediaTooBig, MediaUnsupported) as exc:
+        return None, str(exc)
+    except Exception as exc:  # noqa: BLE001 - media failure turn ko na tode
+        log_event(
+            ctx.logger, "media_model_error", kind=kind, error=f"{type(exc).__name__}: {exc}"
+        )
+        return None, f"Model se baat nahi bani: {exc}"
+
+
 # --------------------------------------------------------------------- turn
 def conversation_turn(
     ctx: JobContext,
@@ -233,6 +276,9 @@ def conversation_turn(
     kind: str = "message",
     text: str = "",
     callback_data: str | None = None,
+    file_id: str | None = None,
+    caption: str | None = None,
+    mime_type: str | None = None,
 ) -> tuple[str, AgentReply | None]:
     """Ek turn chalao aur state save karo. Status: ok | duplicate | model-error | send-failed.
 
@@ -245,6 +291,23 @@ def conversation_turn(
 
     ctx.runtime.import_history(chat_id, state.messages)
     ctx.runtime.import_pending(chat_id, state.pending)
+
+    # Photo / voice note: pehle text banao, phir normal turn.
+    if kind in {"voice", "photo"} and file_id:
+        prepared, direct = prepare_media(ctx, kind, file_id, caption or "", mime_type or "")
+        if direct is not None:
+            history = ctx.runtime.history(chat_id)
+            history.append(Message.user(f"[{kind}] {caption or file_id}"))
+            history.append(Message.assistant(direct))
+            try:
+                ctx.telegram.send_message(chat_id, direct)
+            except TelegramError as exc:
+                log_event(ctx.logger, "send_failed", error=str(exc))
+                return "send-failed", None
+            ctx.conversations.save(chat_id, history, None, update_id)
+            log_event(ctx.logger, "media_replied", kind=kind, chars=len(direct))
+            return "ok", AgentReply(text=direct)
+        text = prepared or ""
 
     try:
         if kind == "callback":
@@ -312,6 +375,9 @@ def process_row(ctx: JobContext, row: dict[str, Any]) -> str:
         kind=str(row.get("kind") or "message"),
         text=str(row.get("text") or ""),
         callback_data=row.get("callback_data"),
+        file_id=row.get("file_id"),
+        caption=row.get("caption"),
+        mime_type=row.get("mime_type"),
     )
     if status == "send-failed":
         release_row(ctx, row)
@@ -332,6 +398,9 @@ def process_update(ctx: JobContext, row: dict[str, Any]) -> str:
         kind=str(row.get("kind") or "message"),
         text=str(row.get("text") or ""),
         callback_data=row.get("callback_data"),
+        file_id=row.get("file_id"),
+        caption=row.get("caption"),
+        mime_type=row.get("mime_type"),
     )
     return status
 

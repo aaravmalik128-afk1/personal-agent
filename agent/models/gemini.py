@@ -113,6 +113,34 @@ class GeminiProvider:
         self.model = model
         self.timeout = timeout
 
+    def generate_with_media(self, mime_type: str, data: bytes, prompt: str) -> str:
+        """Photo/voice note -> text. Gemini inline data leta hai (free tier)."""
+        import base64
+
+        url = build_url(self.model, self.api_key)
+        payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "inline_data": {
+                                "mime_type": mime_type,
+                                "data": base64.b64encode(data).decode("ascii"),
+                            }
+                        },
+                        {"text": prompt},
+                    ],
+                }
+            ],
+            "generationConfig": {"temperature": 0.2},
+        }
+        response = post_json(url, payload, timeout=self.timeout)
+        if "error" in response:
+            error = response["error"] or {}
+            raise ModelError(f"Gemini error: {error.get('message') or error}")
+        return parse_response(response).text
+
     def complete(
         self,
         system: str,

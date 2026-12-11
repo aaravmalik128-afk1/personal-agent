@@ -173,6 +173,20 @@ optional), `file_read` / `file_write` / `file_list` (sirf workspace ke andar),
 `memory_append` / `memory_search` / `memory_recent`, `task_create` /
 `task_status` (lambe kaam ke liye).
 
+## Photo aur voice note
+
+Telegram se photo ya voice note bhejo to agent use samajh leta hai - free route
+se, koi paid transcription service nahi:
+
+- **Voice note** -> Gemini se transcribe hota hai, phir wahi text normal turn ki
+  tarah chalta hai (tools bhi chalte hain).
+- **Photo** -> Gemini photo dekhta hai aur caption ke saath jawab deta hai.
+  Photo wale jawab me tools nahi chalte (ek hi model call).
+- File Telegram se download hoti hai (`getFile`), 20 MB se badi ho to saaf
+  mana kar deta hai.
+- `MODEL_PROVIDER=openrouter` ho to free text models photo/voice nahi samajhte -
+  tab saaf jawab aata hai: "abhi support nahi". Gemini pe dono chalte hain.
+
 ## Memory aur recall
 
 Do tarah ki cheezein yaad rehti hain:
@@ -250,7 +264,7 @@ sirf ek step chalta hai, taaki naya message purane task ke peeche na atke.
 python3 -m unittest discover -s tests -t . -v
 ```
 
-197 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
+214 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
 Supabase nakli). Cover: memory, tool dispatch, workspace sandbox, confirmation
 gate, poora turn, allowlist, commands, config, Supabase client, store
 serialization, dispatcher webhook, worker ka turn, aur poll mode (offset,
@@ -264,6 +278,7 @@ agent/
   config.py         .env + env -> Config
   logs.py           JSON structured logging
   memory.py         file memory + shared keyword scoring
+  media.py          photo/voice -> text (Gemini inline data)
   recall.py         notes + purani baatein, ek ranking
   policy.py         owner / trusted / stranger tiers
   runtime.py        model <-> tools loop, confirmation gate, state in/out
@@ -281,7 +296,7 @@ dispatcher/main.py  optional fast path: webhook -> repository_dispatch
 db/schema.sql       Supabase tables + RLS
 .github/workflows/agent-turn.yml
 deploy/             systemd units (v1 + dispatcher)
-tests/              197 tests
+tests/              214 tests
 install.sh          v1 one-command install
 Dockerfile          v1 container
 ```

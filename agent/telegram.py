@@ -56,15 +56,53 @@ def normalise_update(update: Mapping[str, Any]) -> dict[str, Any] | None:
         chat = message.get("chat") or {}
         chat_id = chat.get("id")
         text = message.get("text")
-        if chat_id is None or not isinstance(text, str) or not text.strip():
-            return None
-        return {
-            "update_id": update_id,
-            "chat_id": int(chat_id),
-            "kind": "message",
-            "text": text[:8000],
-            "callback_data": None,
-        }
+        if isinstance(text, str) and text.strip():
+            return {
+                "update_id": update_id,
+                "chat_id": int(chat_id),
+                "kind": "message",
+                "text": text[:8000],
+                "callback_data": None,
+                "file_id": None,
+                "caption": None,
+                "mime_type": None,
+            }
+
+        # Voice note (ya audio file)
+        voice = message.get("voice") or message.get("audio") or {}
+        if isinstance(voice, Mapping) and voice.get("file_id"):
+            return {
+                "update_id": update_id,
+                "chat_id": int(chat_id),
+                "kind": "voice",
+                "text": None,
+                "callback_data": None,
+                "file_id": str(voice["file_id"]),
+                "caption": (message.get("caption") or "")[:2000] or None,
+                "mime_type": str(voice.get("mime_type") or "audio/ogg"),
+            }
+
+        # Photo: sabse bada size lo
+        photos = message.get("photo")
+        if isinstance(photos, list) and photos:
+            candidates = [p for p in photos if isinstance(p, Mapping)]
+            best = max(
+                candidates,
+                key=lambda p: int(p.get("file_size") or p.get("width") or 0),
+                default=None,
+            )
+            if best and best.get("file_id"):
+                return {
+                    "update_id": update_id,
+                    "chat_id": int(chat_id),
+                    "kind": "photo",
+                    "text": None,
+                    "callback_data": None,
+                    "file_id": str(best["file_id"]),
+                    "caption": (message.get("caption") or "")[:2000] or None,
+                    "mime_type": "image/jpeg",
+                }
+        return None
 
     callback = update.get("callback_query")
     if isinstance(callback, Mapping):
@@ -80,6 +118,9 @@ def normalise_update(update: Mapping[str, Any]) -> dict[str, Any] | None:
             "kind": "callback",
             "text": None,
             "callback_data": data[:200],
+            "file_id": None,
+            "caption": None,
+            "mime_type": None,
         }
     return None
 
@@ -153,6 +194,29 @@ class TelegramClient:
         if text:
             params["text"] = text
         self.call("answerCallbackQuery", params)
+
+    def get_file(self, file_id: str) -> str:
+        """file_id -> file_path (Telegram ke server pe)."""
+        result = self.call("getFile", {"file_id": file_id}) or {}
+        path = result.get("file_path")
+        if not path:
+            raise TelegramError("getFile: file_path nahi mila")
+        return str(path)
+
+    def download_file(self, file_path: str, limit: int = 20 * 1024 * 1024) -> bytes:
+        """file_path se bytes laao (bot token wala /file/ endpoint)."""
+        url = f"{self.base_url}/file/bot{self.token}/{file_path}"
+        request = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                data = response.read(limit + 1)
+        except urllib.error.HTTPError as exc:
+            raise TelegramError(f"download: HTTP {exc.code}") from None
+        except urllib.error.URLError as exc:
+            raise TelegramError(f"download: network error: {exc.reason}") from None
+        if len(data) > limit:
+            raise TelegramError("download: file bahut badi hai")
+        return data
 
     def set_my_commands(self, commands: list[tuple[str, str]]) -> None:
         self.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in commands]})

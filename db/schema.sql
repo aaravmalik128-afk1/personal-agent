@@ -74,6 +74,11 @@ create table if not exists public.inbox (
 
 create index if not exists inbox_pending_idx on public.inbox (processed, id);
 
+-- Photo / voice note ke liye. Purane install pe bhi chal jaayega.
+alter table public.inbox add column if not exists file_id     text;
+alter table public.inbox add column if not exists caption     text;
+alter table public.inbox add column if not exists mime_type   text;
+
 -- ----------------------------------------------------------------------- RLS
 alter table public.conversations  enable row level security;
 alter table public.memory_entries enable row level security;

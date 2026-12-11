@@ -103,8 +103,21 @@ class ExtractUpdateTest(unittest.TestCase):
         self.assertEqual(row["callback_data"], "confirm:no")
         self.assertIsNone(row["text"])
 
-    def test_photo_ignored(self) -> None:
-        self.assertIsNone(extract_update(photo_update()))
+    def test_photo_is_recognised(self) -> None:
+        row = extract_update(photo_update())
+        self.assertEqual(row["kind"], "photo")
+        self.assertEqual(row["file_id"], "abc")
+        self.assertEqual(row["mime_type"], "image/jpeg")
+
+    def test_photo_caption_is_kept(self) -> None:
+        update = photo_update()
+        update["message"]["caption"] = "ye error kya hai"
+        row = extract_update(update)
+        self.assertEqual(row["caption"], "ye error kya hai")
+
+    def test_sticker_still_ignored(self) -> None:
+        update = {"update_id": 13, "message": {"chat": {"id": CHAT}, "sticker": {"file_id": "s"}}}
+        self.assertIsNone(extract_update(update))
 
     def test_garbage_ignored(self) -> None:
         self.assertIsNone(extract_update({"foo": "bar"}))
@@ -156,11 +169,13 @@ class WebhookTest(unittest.TestCase):
         self.post(message_update(update_id=77))
         self.assertEqual(len(self.supabase.tables["inbox"]), 1)
 
-    def test_photo_ignored(self) -> None:
-        status, payload = self.post(photo_update())
+    def test_photo_is_stored_for_the_worker(self) -> None:
+        status, _ = self.post(photo_update())
         self.assertEqual(status, 200)
-        self.assertTrue(payload.get("ignored"))
-        self.assertEqual(self.supabase.tables["inbox"], [])
+        rows = self.supabase.tables["inbox"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["kind"], "photo")
+        self.assertEqual(rows[0]["file_id"], "abc")
 
     def test_bad_json(self) -> None:
         status, _ = self.dispatcher.handle_webhook(
