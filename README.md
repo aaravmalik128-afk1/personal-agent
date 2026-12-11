@@ -122,6 +122,17 @@ setup ka hissa nahi hai - jab mann kare tab jodo:
 
 Bina dispatcher ke bhi sab kuch kaam karta hai - bas dheema.
 
+## Browser tool (Playwright) Actions me
+
+Workflow Playwright + Chromium install karta hai (pehli run ~60-90s, uske baad
+cache se kam). Band karna ho to repo variable `BROWSER_ENABLED=false` - phir
+`browser_research` sirf install hint deta hai aur baaki sab chalta rehta hai.
+
+Har browser call alag process me chalti hai, aur uska **hard timeout** hota hai
+(default 60s, `BROWSER_TIMEOUT` variable se 5-120s ke beech). Time poora hone
+par poora process group - worker aur uske Chromium bachche - kill ho jaata hai,
+isliye atka hua page 10-minute job limit nahi kha sakta.
+
 ## v2 ki honest limits
 
 - **Cold start + cron delay:** ~5 minute typical, 10-15 minute possible.
@@ -194,7 +205,7 @@ optional), `file_read` / `file_write` / `file_list` (sirf workspace ke andar),
 python3 -m unittest discover -s tests -t . -v
 ```
 
-134 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
+146 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
 Supabase nakli). Cover: memory, tool dispatch, workspace sandbox, confirmation
 gate, poora turn, allowlist, commands, config, Supabase client, store
 serialization, dispatcher webhook, worker ka turn, aur poll mode (offset,
@@ -216,12 +227,13 @@ agent/
   jobs/poll.py      v2 primary: getUpdates -> turn -> offset
   jobs/turn.py      v2: ek turn (poll aur dispatcher dono use karte hain)
   models/           base, gemini, openrouter, mock
-  tools/            base (registry + policy), webfetch, browser, files, memory_tool
+  tools/            base (registry + policy), webfetch, browser, browser_worker,
+                    files, memory_tool
 dispatcher/main.py  optional fast path: webhook -> repository_dispatch
 db/schema.sql       Supabase tables + RLS
 .github/workflows/agent-turn.yml
 deploy/             systemd units (v1 + dispatcher)
-tests/              134 tests
+tests/              146 tests
 install.sh          v1 one-command install
 Dockerfile          v1 container
 ```

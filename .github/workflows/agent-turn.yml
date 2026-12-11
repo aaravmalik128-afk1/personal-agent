@@ -62,9 +62,21 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Zero dependencies hain, isliye pip install nahi chahiye.
-      # (Playwright chahiye to yahan `pip install playwright && playwright
-      #  install --with-deps chromium` jodo - run time 1-2 min badh jaayega.)
+      # Core agent ke zero dependencies hain; Playwright sirf browser_research
+      # ke liye chahiye. Pehli baar ~60-90s lagta hai, cache ke baad kam.
+      # Band karna ho to repo variable BROWSER_ENABLED=false kar do.
+      - name: Cache Playwright browsers
+        if: vars.BROWSER_ENABLED != 'false'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-v1
+
+      - name: Install Playwright (browser tool)
+        if: vars.BROWSER_ENABLED != 'false'
+        run: |
+          python -m pip install --quiet playwright
+          python -m playwright install --with-deps chromium
 
       - name: Poll Telegram, ya ek dispatched update process karo
         env:
@@ -81,6 +93,7 @@ jobs:
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
           MAX_STEPS: ${{ vars.MAX_STEPS || '6' }}
+          BROWSER_TIMEOUT: ${{ vars.BROWSER_TIMEOUT || '60' }}
           LOG_LEVEL: ${{ vars.LOG_LEVEL || 'INFO' }}
           LOG_FORMAT: json
           WORKSPACE_DIR: ./workspace
