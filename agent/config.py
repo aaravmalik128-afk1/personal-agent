@@ -83,7 +83,9 @@ def _as_list(raw: str | None) -> list[str]:
 class Config:
     # Telegram
     telegram_bot_token: str = ""
-    allowed_chat_ids: list[int] = field(default_factory=list)
+    allowed_chat_ids: list[int] = field(default_factory=list)  # owner (purana naam)
+    trusted_chat_ids: list[int] = field(default_factory=list)
+    trusted_tools: list[str] = field(default_factory=list)
     poll_timeout: int = 50
 
     # Model
@@ -142,6 +144,8 @@ class Config:
         return cls(
             telegram_bot_token=get("TELEGRAM_BOT_TOKEN").strip(),
             allowed_chat_ids=_as_int_list(get("TELEGRAM_ALLOWED_CHAT_IDS"), "TELEGRAM_ALLOWED_CHAT_IDS"),
+            trusted_chat_ids=_as_int_list(get("TELEGRAM_TRUSTED_CHAT_IDS"), "TELEGRAM_TRUSTED_CHAT_IDS"),
+            trusted_tools=_as_list(get("TRUSTED_TOOLS")),
             poll_timeout=_as_int(get("POLL_TIMEOUT"), 50, "POLL_TIMEOUT"),
             model_provider=provider,
             gemini_api_key=get("GEMINI_API_KEY").strip(),
@@ -209,6 +213,7 @@ class Config:
             "workspace": str(self.workspace_dir),
             "memory_file": str(self.memory_file),
             "allowed_chat_ids": self.allowed_chat_ids,
+            "trusted_chat_ids": self.trusted_chat_ids,
             "max_steps": self.max_steps,
             "history_limit": self.history_limit,
             "extra_confirm_tools": self.extra_confirm_tools,

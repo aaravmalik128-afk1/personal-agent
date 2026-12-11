@@ -24,6 +24,7 @@ import logging
 import os
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 from ..bot import CONFIRM_KEYBOARD
@@ -32,10 +33,12 @@ from ..logs import log_event, setup_logging
 from ..memory import MemoryStore
 from ..recall import Document, Recaller
 from ..models import build_provider
+from ..policy import TIER_STRANGER, Policy, build_policy, stranger_reply
 from ..models.base import ModelError, Provider
 from ..runtime import AgentReply, AgentRuntime
 from ..store import (
     INBOX_TABLE,
+    BotState,
     ConversationState,
     ConversationStore,
     SupabaseMemory,
@@ -56,6 +59,24 @@ class JobContext:
     telegram: Any
     runtime: AgentRuntime
     logger: logging.Logger
+    state: BotState | None = None
+    policy: Policy | None = None
+
+    @property
+    def bot_state(self) -> BotState:
+        if self.state is None:
+            self.state = BotState(self.supabase)
+        return self.state
+
+    def effective_policy(self) -> Policy:
+        """Config se policy; ek hi jagah se sab tier decisions."""
+        if self.policy is None:
+            self.policy = build_policy(
+                owners=self.config.allowed_chat_ids,
+                trusted=self.config.trusted_chat_ids,
+                trusted_tools=self.config.trusted_tools or None,
+            )
+        return self.policy
 
 
 def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) -> JobContext:
@@ -73,6 +94,11 @@ def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) ->
     conversations = ConversationStore(supabase)
     memory = SupabaseMemory(supabase)
     provider: Provider = build_provider(config)
+    policy = build_policy(
+        owners=config.allowed_chat_ids,
+        trusted=config.trusted_chat_ids,
+        trusted_tools=config.trusted_tools or None,
+    )
     # Recall: notes (memory_entries) + purane chats (conversations), ek ranking.
     recaller = Recaller(
         notes_provider=lambda: [
@@ -93,6 +119,7 @@ def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) ->
         max_steps=config.max_steps,
         history_limit=config.history_limit,
         memory_in_prompt=config.memory_in_prompt,
+        policy=policy,
     )
     telegram = telegram or TelegramClient(config.telegram_bot_token, timeout=30)
     return JobContext(
@@ -103,6 +130,8 @@ def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) ->
         telegram=telegram,
         runtime=runtime,
         logger=logging.getLogger("agent.job"),
+        state=BotState(supabase),
+        policy=policy,
     )
 
 
@@ -159,6 +188,38 @@ def send_reply(ctx: JobContext, chat_id: int, reply: AgentReply) -> None:
     for index, chunk in enumerate(chunks):
         last = index == len(chunks) - 1
         ctx.telegram.send_message(chat_id, chunk, reply_markup=markup if last else None)
+
+
+# ------------------------------------------------------------ strangers etc.
+def notify_owner(ctx: JobContext, chat_id: int, text: str) -> None:
+    """Owner ko ek line: kisi aur ne likha. Din me ek baar per chat."""
+    key = f"stranger_notice:{chat_id}"
+    today = datetime.now(timezone.utc).date().isoformat()
+    try:
+        if ctx.bot_state.get(key) == today:
+            return
+        ctx.bot_state.set(key, today)
+    except SupabaseError as exc:  # pragma: no cover - notice best-effort
+        log_event(ctx.logger, "notice_state_failed", error=str(exc))
+
+    snippet = " ".join((text or "").split())[:80] or "(khaali message)"
+    line = f"Naya chat {chat_id} ne likha: {snippet}"
+    for owner in ctx.config.allowed_chat_ids:
+        try:
+            ctx.telegram.send_message(owner, line)
+        except TelegramError as exc:
+            log_event(ctx.logger, "notice_send_failed", error=str(exc))
+
+
+def handle_stranger(ctx: JobContext, row: dict[str, Any]) -> str:
+    chat_id = int(row.get("chat_id") or 0)
+    log_event(ctx.logger, "stranger_blocked", chat_id=chat_id, update_id=row.get("update_id"))
+    try:
+        ctx.telegram.send_message(chat_id, stranger_reply(ctx.config.allowed_chat_ids, chat_id))
+    except TelegramError as exc:
+        log_event(ctx.logger, "send_failed", error=str(exc))
+    notify_owner(ctx, chat_id, str(row.get("text") or row.get("callback_data") or ""))
+    return "stranger"
 
 
 # --------------------------------------------------------------------- turn
@@ -233,10 +294,9 @@ def process_row(ctx: JobContext, row: dict[str, Any]) -> str:
     chat_id = int(row.get("chat_id") or 0)
     update_id = int(row.get("update_id") or 0)
 
-    if chat_id not in ctx.config.allowed_chat_ids:
-        log_event(ctx.logger, "blocked_chat", chat_id=chat_id, update_id=update_id)
+    if ctx.effective_policy().tier(chat_id) == TIER_STRANGER:
         delete_row(ctx, row)
-        return "blocked"
+        return handle_stranger(ctx, row)
 
     if not claim_row(ctx, row):
         log_event(ctx.logger, "already_claimed", update_id=update_id)
@@ -260,9 +320,8 @@ def process_row(ctx: JobContext, row: dict[str, Any]) -> str:
 def process_update(ctx: JobContext, row: dict[str, Any]) -> str:
     """Ek getUpdates wala update process karo (polling - primary path)."""
     chat_id = int(row.get("chat_id") or 0)
-    if chat_id not in ctx.config.allowed_chat_ids:
-        log_event(ctx.logger, "blocked_chat", chat_id=chat_id, update_id=row.get("update_id"))
-        return "blocked"
+    if ctx.effective_policy().tier(chat_id) == TIER_STRANGER:
+        return handle_stranger(ctx, row)
     status, _reply = conversation_turn(
         ctx,
         chat_id,
@@ -297,14 +356,14 @@ def run(env: Mapping[str, str] | None = None, update_id: int | None = None, drai
             log_event(logger, "inbox_row_missing", update_id=update_id)
             return 0
         status = process_row(ctx, row)
-        return 0 if status in {"ok", "duplicate", "already-claimed", "blocked", "model-error"} else 1
+        return 0 if status in {"ok", "duplicate", "already-claimed", "blocked", "stranger", "model-error"} else 1
 
     rows = pending_rows(ctx, DRAIN_BATCH)
     log_event(logger, "drain_start", rows=len(rows))
     failures = 0
     for row in rows:
         status = process_row(ctx, row)
-        if status not in {"ok", "duplicate", "already-claimed", "blocked", "model-error"}:
+        if status not in {"ok", "duplicate", "already-claimed", "blocked", "stranger", "model-error"}:
             failures += 1
     return 1 if failures else 0
 

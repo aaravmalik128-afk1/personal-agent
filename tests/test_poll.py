@@ -137,15 +137,16 @@ class PollRunTest(PollTestBase):
         self.assertEqual(len(telegram.sent), sent_before, "duplicate update pe dobara jawab nahi")
         self.assertEqual(BotState(fake).get("telegram_offset"), 101)
 
-    def test_unknown_chat_is_skipped_but_offset_advances(self) -> None:
+    def test_stranger_gets_canned_reply_and_offset_advances(self) -> None:
         telegram = FakePollTelegram([[text_update(200, "hello", chat_id=999)]])
         ctx, fake, provider = self.make_ctx(telegram, [ModelReply(text="nahi")])
 
         code = self.run_poll(ctx, fake)
 
         self.assertEqual(code, 0)
-        self.assertEqual(telegram.sent, [])
-        self.assertEqual(provider.calls, [])
+        self.assertEqual(provider.calls, [], "stranger pe model call nahi")
+        self.assertEqual(telegram.sent[0]["chat_id"], 999)
+        self.assertIn("private", telegram.sent[0]["text"].lower())
         self.assertEqual(BotState(fake).get("telegram_offset"), 201)
 
     def test_photo_update_is_skipped(self) -> None:

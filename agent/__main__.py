@@ -12,6 +12,7 @@ from .bot import Bot
 from .config import Config, ConfigError
 from .logs import log_event, setup_logging
 from .memory import MemoryStore
+from .policy import build_policy
 from .recall import Document, Recaller
 from .models import build_provider
 from .models.base import ModelError
@@ -54,6 +55,11 @@ def build_runtime(config: Config, provider=None) -> AgentRuntime:
         recaller=recaller,
     )
     provider = provider or build_provider(config)
+    policy = build_policy(
+        owners=config.allowed_chat_ids,
+        trusted=config.trusted_chat_ids,
+        trusted_tools=config.trusted_tools or None,
+    )
     system_prompt = load_system_prompt(config.system_prompt_file)
     return AgentRuntime(
         provider=provider,
@@ -63,6 +69,7 @@ def build_runtime(config: Config, provider=None) -> AgentRuntime:
         max_steps=config.max_steps,
         history_limit=config.history_limit,
         memory_in_prompt=config.memory_in_prompt,
+        policy=policy,
     )
 
 

@@ -39,7 +39,7 @@ WEBHOOK_HINT = (
     "curl -X POST 'https://api.telegram.org/bot<TOKEN>/deleteWebhook'"
 )
 
-OK_STATUSES = {"ok", "duplicate", "blocked", "model-error"}
+OK_STATUSES = {"ok", "duplicate", "blocked", "stranger", "model-error"}
 
 
 def fetch_updates(ctx: JobContext, offset: int, limit: int = POLL_LIMIT) -> list[dict[str, Any]]:

@@ -15,6 +15,7 @@ from typing import Sequence
 from .logs import log_event
 from .memory import MemoryStore
 from .models.base import Message, ModelReply, Provider, ToolCall
+from .policy import Policy
 from .tools.base import ToolRegistry, ToolResult
 
 DEFAULT_SYSTEM_PROMPT = """Tum ek personal agent ho, ek hi insaan ke liye chalte ho. Naam: Personal Agent.
@@ -71,6 +72,7 @@ class AgentRuntime:
         history_limit: int = 40,
         memory_in_prompt: int = 5,
         logger: logging.Logger | None = None,
+        policy: Policy | None = None,
     ):
         self.provider = provider
         self.registry = registry
@@ -80,6 +82,7 @@ class AgentRuntime:
         self.history_limit = max(4, history_limit)
         self.memory_in_prompt = max(0, memory_in_prompt)
         self.logger = logger or logging.getLogger("agent.runtime")
+        self.policy = policy or Policy.allow_all()
         self._history: dict[int, list[Message]] = {}
         self._pending: dict[int, PendingConfirmation] = {}
 
@@ -211,6 +214,19 @@ class AgentRuntime:
     def _drain(self, chat_id: int, queue: list[ToolCall]) -> PendingConfirmation | None:
         while queue:
             call = queue.pop(0)
+            allowed, reason = self.policy.can_use_tool(chat_id, call.name)
+            if not allowed:
+                # Model ko saaf jawab: tool nahi chala, aur kyun nahi chala.
+                log_event(
+                    self.logger,
+                    "tool_denied",
+                    chat_id=chat_id,
+                    tool=call.name,
+                    tier=self.policy.tier(chat_id),
+                    reason=reason,
+                )
+                self.history(chat_id).append(Message.tool_result(call, f"DENIED: {reason}"))
+                continue
             if self.registry.requires_confirmation(call.name):
                 pending = PendingConfirmation(
                     call=call, queue=queue, question=self._confirmation_question(call)

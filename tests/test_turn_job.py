@@ -113,14 +113,27 @@ class FullTurnTest(JobTestBase):
         self.assertEqual(provider.calls, [])
         self.assertEqual(fake.tables["inbox"], [])
 
-    def test_blocked_chat_does_nothing(self) -> None:
+    def test_stranger_gets_canned_reply_and_owner_is_notified(self) -> None:
         ctx, fake, provider = self.make_ctx([ModelReply(text="x")])
-        row = self.put_row(fake, update_id=7, chat_id=999, text="hello")
+        row = self.put_row(fake, update_id=7, chat_id=999, text="hello bhai")
         status = job.process_row(ctx, row)
-        self.assertEqual(status, "blocked")
-        self.assertEqual(provider.calls, [])
-        self.assertEqual(ctx.telegram.sent, [])
+
+        self.assertEqual(status, "stranger")
+        self.assertEqual(provider.calls, [], "stranger pe model call nahi hona chahiye")
+        self.assertEqual(ctx.telegram.sent[0]["chat_id"], 999)
+        self.assertIn("private", ctx.telegram.sent[0]["text"].lower())
+        self.assertEqual(ctx.telegram.sent[1]["chat_id"], CHAT)
+        self.assertIn("999", ctx.telegram.sent[1]["text"])
         self.assertEqual(fake.tables["inbox"], [])
+
+    def test_stranger_notice_is_once_per_day(self) -> None:
+        ctx, fake, _ = self.make_ctx([ModelReply(text="x")])
+        job.process_row(ctx, self.put_row(fake, update_id=8, chat_id=999, text="pehla"))
+        sent_after_first = len(ctx.telegram.sent)
+        job.process_row(ctx, self.put_row(fake, update_id=9, chat_id=999, text="doosra"))
+        notices = [m for m in ctx.telegram.sent if m["chat_id"] == CHAT]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(len(ctx.telegram.sent), sent_after_first + 1)
 
     def test_claim_prevents_double_processing(self) -> None:
         ctx, fake, _ = self.make_ctx([ModelReply(text="x")])

@@ -204,8 +204,18 @@ chalta hai; current chat ki baat model ko prompt me pehle se milti hai.
   side effect wale tools model ke kehne se nahi chalte. Runtime khud inline
   button se poochta hai; "Nahi" pe cancel. Pending confirmation Supabase me
   save hoti hai, isliye agle run me bhi button kaam karta hai.
-- **Allowlist.** Khaali `TELEGRAM_ALLOWED_CHAT_IDS` = koi nahi. Worker har
-  message pe dobara check karta hai.
+- **Permission tiers.** Teen tier hain, aur ye code me enforce hote hain (prompt
+  me nahi - model inhe badal nahi sakta):
+  - **owner** (`TELEGRAM_ALLOWED_CHAT_IDS`) - sab kuch: model, saare tools,
+    confirmation flow.
+  - **trusted** (`TELEGRAM_TRUSTED_CHAT_IDS`) - model se baat kar sakte hain,
+    par sirf read-only tools (`memory_search`, `memory_recent`, `file_read`,
+    `file_list` - `TRUSTED_TOOLS` se badlo). Likhte nahi, bhejte nahi.
+  - **stranger** - model call hi nahi hota (token bhi nahi lagta). Ek canned
+    jawab, aur owner ko din me ek line: "Naya chat 999 ne likha: ...".
+
+  Jab tak koi owner set nahi hai, bot pehle message karne wale ko uska chat id
+  bata deta hai - warna setup hi nahi ho sakta.
 - **Dedupe.** Offset + `conversations.last_update_id`: crash ke baad wahi
   message dobara aaye to skip ho jaata hai, double jawab nahi jaata.
 - **File sandbox.** File tools workspace ke bahar nahi jaate (`../`, absolute
@@ -221,7 +231,7 @@ chalta hai; current chat ki baat model ko prompt me pehle se milti hai.
 python3 -m unittest discover -s tests -t . -v
 ```
 
-166 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
+183 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
 Supabase nakli). Cover: memory, tool dispatch, workspace sandbox, confirmation
 gate, poora turn, allowlist, commands, config, Supabase client, store
 serialization, dispatcher webhook, worker ka turn, aur poll mode (offset,
@@ -236,6 +246,7 @@ agent/
   logs.py           JSON structured logging
   memory.py         file memory + shared keyword scoring
   recall.py         notes + purani baatein, ek ranking
+  policy.py         owner / trusted / stranger tiers
   runtime.py        model <-> tools loop, confirmation gate, state in/out
   telegram.py       Bot API client + update normaliser
   bot.py            v1: updates -> runtime -> jawab
@@ -250,7 +261,7 @@ dispatcher/main.py  optional fast path: webhook -> repository_dispatch
 db/schema.sql       Supabase tables + RLS
 .github/workflows/agent-turn.yml
 deploy/             systemd units (v1 + dispatcher)
-tests/              166 tests
+tests/              183 tests
 install.sh          v1 one-command install
 Dockerfile          v1 container
 ```

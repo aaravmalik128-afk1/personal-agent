@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from .config import Config
 from .logs import log_event
+from .policy import TIER_STRANGER, Policy, build_policy, stranger_reply
 from .models.base import ModelError
 from .runtime import AgentReply, AgentRuntime
 from .telegram import TelegramError, split_message
@@ -65,6 +66,16 @@ class Bot:
         self.logger = logger or logging.getLogger("agent.bot")
         self.clock = clock
         self.started_at = clock()
+        # Config hi sach hai: bot apni policy banata hai aur runtime ko wahi deta
+        # hai, taaki "kaun baat kar sakta hai" aur "kaun tool chala sakta hai"
+        # ek hi jagah se aaye.
+        self.policy: Policy = build_policy(
+            owners=config.allowed_chat_ids,
+            trusted=config.trusted_chat_ids,
+            trusted_tools=config.trusted_tools or None,
+        )
+        self.runtime.policy = self.policy
+        self._noticed: dict[int, str] = {}  # stranger -> date (din me ek notice)
         self._offset = 0
         self._state_path = Path(config.state_file)
         self._load_offset()
@@ -115,9 +126,8 @@ class Bot:
         text = (message.get("text") or "").strip()
         if chat_id is None:
             return
-        if not self._allowed(chat_id):
-            log_event(self.logger, "blocked_chat", chat_id=chat_id)
-            self._send(chat_id, NOT_ALLOWED_TEXT.format(chat_id=chat_id))
+        if self.policy.tier(chat_id) == TIER_STRANGER:
+            self._handle_stranger(chat_id, text)
             return
         if not text:
             self._send(chat_id, "Abhi sirf text message samajh sakta hoon (v1 me voice/photo nahi).")
@@ -146,8 +156,8 @@ class Bot:
                 log_event(self.logger, "callback_answer_failed", error=str(exc))
         if chat_id is None:
             return
-        if not self._allowed(chat_id):
-            log_event(self.logger, "blocked_chat", chat_id=chat_id, via="callback")
+        if self.policy.tier(chat_id) == TIER_STRANGER:
+            self._handle_stranger(chat_id, data)
             return
         if not data.startswith("confirm:"):
             log_event(self.logger, "callback_ignored", data=data[:40])
@@ -223,12 +233,22 @@ class Bot:
                 log_event(self.logger, "send_failed", chat_id=chat_id, error=str(exc))
                 return
 
+    # -------------------------------------------------------------- stranger
+    def _handle_stranger(self, chat_id: int, text: str) -> None:
+        """Koi aur likhta hai: canned jawab, aur owner ko din me ek line."""
+        log_event(self.logger, "stranger_blocked", chat_id=chat_id)
+        self._send(chat_id, stranger_reply(self.config.allowed_chat_ids, int(chat_id)))
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        if self._noticed.get(int(chat_id)) == today:
+            return
+        self._noticed[int(chat_id)] = today
+        snippet = " ".join((text or "").split())[:80] or "(khaali message)"
+        for owner in self.config.allowed_chat_ids:
+            self._send(owner, f"Naya chat {chat_id} ne likha: {snippet}")
+
     # ----------------------------------------------------------------- state
     def _allowed(self, chat_id: int) -> bool:
-        allowed = self.config.allowed_chat_ids
-        if not allowed:
-            return False
-        return int(chat_id) in allowed
+        return self.policy.tier(chat_id) != TIER_STRANGER
 
     def _load_offset(self) -> None:
         try:

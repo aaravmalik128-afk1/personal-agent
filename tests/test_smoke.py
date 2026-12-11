@@ -173,16 +173,27 @@ class FullTurnTest(SmokeTestBase):
 
 
 class AllowlistTest(SmokeTestBase):
-    def test_unknown_chat_is_blocked_and_gets_its_id(self) -> None:
+    def test_unknown_chat_gets_private_reply_and_owner_is_notified(self) -> None:
         runtime, provider = self.make_runtime([ModelReply(text="should not happen")])
         telegram = FakeTelegram()
         bot = self.make_bot(runtime, telegram)
         bot.handle_update(message_update("hello", chat_id=999))
         self.assertEqual(len(provider.calls), 0)
-        self.assertIn("999", telegram.last_text)
-        self.assertIn("private", telegram.last_text.lower())
+        self.assertIn("private", telegram.sent[0]["text"].lower())
+        notice = telegram.sent[-1]
+        self.assertEqual(notice["chat_id"], CHAT_ID)
+        self.assertIn("999", notice["text"])
 
-    def test_empty_allowlist_blocks_everyone(self) -> None:
+    def test_stranger_notice_only_once_per_day(self) -> None:
+        runtime, provider = self.make_runtime([ModelReply(text="x")])
+        telegram = FakeTelegram()
+        bot = self.make_bot(runtime, telegram)
+        bot.handle_update(message_update("pehla", chat_id=999, update_id=1))
+        bot.handle_update(message_update("doosra", chat_id=999, update_id=2))
+        notices = [m for m in telegram.sent if m["chat_id"] == CHAT_ID]
+        self.assertEqual(len(notices), 1)
+
+    def test_empty_allowlist_shows_setup_help(self) -> None:
         config = Config.from_mapping(
             {"MODEL_PROVIDER": "mock", "WORKSPACE_DIR": str(self.root / "w2")},
             base_dir=self.root,
@@ -194,6 +205,7 @@ class AllowlistTest(SmokeTestBase):
         bot.handle_update(message_update("hello"))
         self.assertEqual(len(provider.calls), 0)
         self.assertIn("private", telegram.last_text.lower())
+        self.assertIn(str(CHAT_ID), telegram.last_text)
 
     def test_not_allowed_template_mentions_chat_id(self) -> None:
         self.assertIn("{chat_id}", NOT_ALLOWED_TEXT)
