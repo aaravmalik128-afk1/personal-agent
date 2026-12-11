@@ -3,11 +3,12 @@
 -- Supabase dashboard -> SQL Editor -> ye poora file paste karke Run karo.
 -- Dobara chalane pe bhi kuch nahi todega (idempotent).
 --
--- Chaar tables:
+-- Paanch tables:
 --   conversations    - per chat history + pending confirmation + last update id
 --   memory_entries   - agent ki yaad (append + keyword search)
 --   bot_state        - chhoti key-value (Telegram getUpdates offset)
 --   inbox            - sirf optional dispatcher ke liye (fast path)
+--   tasks            - lambe kaam, jo kai runs me chalte hain
 --
 -- Row Level Security: teeno tables pe ON. Sirf ek policy hai - anon role
 -- `inbox` me INSERT kar sakta hai (dispatcher ka kaam). Iske alawa anon ko
@@ -35,6 +36,23 @@ create table if not exists public.memory_entries (
 create index if not exists memory_entries_created_idx
   on public.memory_entries (created_at desc);
 
+-- --------------------------------------------------------------------- tasks
+-- Ek task kai Actions runs me chal sakta hai: har run ek step uthata hai.
+create table if not exists public.tasks (
+  id         bigserial primary key,
+  chat_id    bigint      not null,
+  goal       text        not null,
+  steps      jsonb       not null default '[]'::jsonb,   -- ["step 1", "step 2"]
+  results    jsonb       not null default '[]'::jsonb,   -- [{"step": 1, "text": "..."}]
+  cursor     int         not null default 0,
+  status     text        not null default 'pending',      -- pending | done | failed
+  note       text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists tasks_runnable_idx on public.tasks (status, id);
+
 -- ------------------------------------------------------------------ bot state
 create table if not exists public.bot_state (
   key        text primary key,
@@ -60,6 +78,7 @@ create index if not exists inbox_pending_idx on public.inbox (processed, id);
 alter table public.conversations  enable row level security;
 alter table public.memory_entries enable row level security;
 alter table public.bot_state      enable row level security;
+alter table public.tasks          enable row level security;
 alter table public.inbox          enable row level security;
 
 -- Dispatcher (anon key) sirf insert kar sakta hai. Purani policy hata ke nayi

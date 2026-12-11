@@ -151,6 +151,9 @@ class ToolRegistry:
     tools: dict[str, Tool] = field(default_factory=dict)
     extra_confirm: set[str] = field(default_factory=set)
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger("agent.tools"))
+    # Runtime har tool call se pehle set karta hai - task jaise tools ko pata
+    # chale ki kaun sa chat kaam kar raha hai.
+    current_chat_id: int = 0
 
     @classmethod
     def from_tools(

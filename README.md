@@ -170,7 +170,8 @@ Long polling hai, isliye public IP / domain / SSL ki zarurat nahi. Memory
 
 `web_fetch` (page ka text), `browser_research` (headless Chromium, Playwright
 optional), `file_read` / `file_write` / `file_list` (sirf workspace ke andar),
-`memory_append` / `memory_search` / `memory_recent`.
+`memory_append` / `memory_search` / `memory_recent`, `task_create` /
+`task_status` (lambe kaam ke liye).
 
 ## Memory aur recall
 
@@ -187,6 +188,24 @@ embedding nahi - free tier pe chalta rehna chahiye.
 
 v1 me history process ke andar rehti hai, isliye wahan recall sirf notes pe
 chalta hai; current chat ki baat model ko prompt me pehle se milti hai.
+
+## Lambe kaam (task queue)
+
+Ek message ka jawab 10-minute job me nahi aata? Task banao. Agent khud
+`task_create` se ek plan queue me daal deta hai (max 12 steps), aur har
+5-minute run **ek step** uthata hai:
+
+```
+run 1: step 1 -> "Task #3: step 1/4 done. <result ka chhota preview>"
+run 2: step 2 -> progress
+run 3: step 3 -> progress
+run 4: step 4 -> "Task #3 poora ho gaya." + final jawab
+```
+
+Har step wahi tools, wahi permission tiers aur wahi confirmation gate use karta
+hai - task ke naam pe koi chhoot nahi. State `tasks` table me rehti hai
+(`cursor`, `results`), isliye koi bhi run kahin se bhi utha sakta hai. Ek run me
+sirf ek step chalta hai, taaki naya message purane task ke peeche na atke.
 
 ## Safety
 
@@ -231,7 +250,7 @@ chalta hai; current chat ki baat model ko prompt me pehle se milti hai.
 python3 -m unittest discover -s tests -t . -v
 ```
 
-183 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
+197 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
 Supabase nakli). Cover: memory, tool dispatch, workspace sandbox, confirmation
 gate, poora turn, allowlist, commands, config, Supabase client, store
 serialization, dispatcher webhook, worker ka turn, aur poll mode (offset,
@@ -252,16 +271,17 @@ agent/
   bot.py            v1: updates -> runtime -> jawab
   supabase.py       chhota PostgREST client
   store.py          v2: conversations, memory, pending, bot_state
-  jobs/poll.py      v2 primary: getUpdates -> turn -> offset
+  jobs/poll.py      v2 primary: getUpdates -> turn -> offset -> ek task step
+  jobs/task.py      ek task ka ek step + progress message
   jobs/turn.py      v2: ek turn (poll aur dispatcher dono use karte hain)
   models/           base, gemini, openrouter, mock
   tools/            base (registry + policy), webfetch, browser, browser_worker,
-                    files, memory_tool
+                    files, memory_tool, task_tool
 dispatcher/main.py  optional fast path: webhook -> repository_dispatch
 db/schema.sql       Supabase tables + RLS
 .github/workflows/agent-turn.yml
 deploy/             systemd units (v1 + dispatcher)
-tests/              183 tests
+tests/              197 tests
 install.sh          v1 one-command install
 Dockerfile          v1 container
 ```

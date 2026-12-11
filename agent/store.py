@@ -235,3 +235,118 @@ class BotState:
             },
             on_conflict="key",
         )
+
+
+# ---------------------------------------------------------------------- tasks
+TASKS_TABLE = "tasks"
+MAX_TASK_STEPS = 12
+TASK_STATUS_PENDING = "pending"
+TASK_STATUS_DONE = "done"
+TASK_STATUS_FAILED = "failed"
+
+
+@dataclass
+class Task:
+    id: int
+    chat_id: int
+    goal: str
+    steps: list[str]
+    results: list[dict[str, Any]]
+    cursor: int = 0
+    status: str = TASK_STATUS_PENDING
+    note: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+
+    @property
+    def current_step(self) -> str | None:
+        if 0 <= self.cursor < len(self.steps):
+            return self.steps[self.cursor]
+        return None
+
+    @property
+    def finished(self) -> bool:
+        return self.cursor >= len(self.steps)
+
+
+class TaskStore:
+    """Lambe kaam: har run ek step. State Supabase me, taaki run badal sake."""
+
+    def __init__(self, client: SupabaseClient, table: str = TASKS_TABLE):
+        self.client = client
+        self.table = table
+
+    def create(self, chat_id: int, goal: str, steps: Sequence[str]) -> Task:
+        clean_goal = (goal or "").strip()
+        clean_steps = [s.strip() for s in steps if s and s.strip()]
+        if not clean_goal:
+            raise ValueError("task ka goal khaali nahi ho sakta")
+        if not clean_steps:
+            raise ValueError("task me kam se kam ek step chahiye")
+        clean_steps = clean_steps[:MAX_TASK_STEPS]
+        row = {
+            "chat_id": int(chat_id),
+            "goal": clean_goal[:2000],
+            "steps": [s[:500] for s in clean_steps],
+            "results": [],
+            "cursor": 0,
+            "status": TASK_STATUS_PENDING,
+            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        saved = self.client.insert(self.table, row)
+        return self._from_row(saved[0] if saved else row)
+
+    def next_runnable(self) -> Task | None:
+        rows = self.client.select(
+            self.table,
+            {"status": f"eq.{TASK_STATUS_PENDING}", "select": "*", "order": "id.asc", "limit": "1"},
+        )
+        return self._from_row(rows[0]) if rows else None
+
+    def save_progress(self, task: Task, result_text: str, status: str | None = None) -> Task:
+        task.results = list(task.results) + [
+            {"step": task.cursor + 1, "text": (result_text or "")[:4000]}
+        ]
+        task.cursor += 1
+        if status is None:
+            status = TASK_STATUS_DONE if task.finished else TASK_STATUS_PENDING
+        task.status = status
+        self.client.update(
+            self.table,
+            {"id": f"eq.{task.id}"},
+            {
+                "results": task.results,
+                "cursor": task.cursor,
+                "status": task.status,
+                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
+        )
+        return task
+
+    def fail(self, task: Task, note: str) -> Task:
+        task.status = TASK_STATUS_FAILED
+        task.note = note[:500]
+        self.client.update(
+            self.table,
+            {"id": f"eq.{task.id}"},
+            {
+                "status": task.status,
+                "note": task.note,
+                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
+        )
+        return task
+
+    def _from_row(self, row: Mapping[str, Any]) -> Task:
+        return Task(
+            id=int(row.get("id") or 0),
+            chat_id=int(row.get("chat_id") or 0),
+            goal=str(row.get("goal") or ""),
+            steps=[str(s) for s in (row.get("steps") or [])],
+            results=list(row.get("results") or []),
+            cursor=int(row.get("cursor") or 0),
+            status=str(row.get("status") or TASK_STATUS_PENDING),
+            note=row.get("note"),
+            created_at=str(row.get("created_at") or ""),
+            updated_at=str(row.get("updated_at") or ""),
+        )

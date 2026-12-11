@@ -28,6 +28,7 @@ from ..models.base import ModelError
 from ..store import BotState
 from ..supabase import SupabaseError
 from ..telegram import TelegramError, normalise_update
+from .task import run_tasks
 from .turn import JobContext, build_context, process_update
 
 OFFSET_KEY = "telegram_offset"
@@ -116,7 +117,10 @@ def run(env: Mapping[str, str] | None = None) -> int:
             if handled >= MAX_UPDATES_PER_RUN:
                 break
 
-    log_event(logger, "poll_done", handled=handled, offset=offset)
+    # Lambe kaam: har run ek step aage. Messages ke baad, taaki naya message
+    # purane task ke peeche na atke.
+    task_statuses = run_tasks(ctx, limit=1)
+    log_event(logger, "poll_done", handled=handled, offset=offset, tasks=task_statuses)
     return 0
 
 

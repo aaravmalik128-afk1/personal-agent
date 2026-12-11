@@ -244,6 +244,7 @@ class AgentRuntime:
         return None
 
     def _execute(self, chat_id: int, call: ToolCall) -> ToolResult:
+        self.registry.current_chat_id = int(chat_id)
         result = self.registry.dispatch(call.name, call.arguments)
         self.history(chat_id).append(Message.tool_result(call, result.as_tool_text()))
         log_event(

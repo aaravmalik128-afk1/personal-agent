@@ -39,6 +39,7 @@ from ..runtime import AgentReply, AgentRuntime
 from ..store import (
     INBOX_TABLE,
     BotState,
+    TaskStore,
     ConversationState,
     ConversationStore,
     SupabaseMemory,
@@ -93,6 +94,7 @@ def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) ->
     )
     conversations = ConversationStore(supabase)
     memory = SupabaseMemory(supabase)
+    tasks = TaskStore(supabase)
     provider: Provider = build_provider(config)
     policy = build_policy(
         owners=config.allowed_chat_ids,
@@ -111,6 +113,7 @@ def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) ->
         memory=memory,  # type: ignore[arg-type] - same interface as MemoryStore
         extra_confirm=config.extra_confirm_tools,
         recaller=recaller,
+        tasks=tasks,
     )
     runtime = AgentRuntime(
         provider=provider,
