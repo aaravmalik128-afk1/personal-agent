@@ -67,14 +67,15 @@ def build_payload(
     return payload
 
 
-def parse_response(data: dict[str, Any]) -> ModelReply:
+def parse_response(data: dict[str, Any], vendor: str = "OpenRouter") -> ModelReply:
+    """OpenAI-compatible jawab -> ModelReply. `vendor` sirf error message ke liye."""
     if "error" in data:
         error = data.get("error") or {}
         message = error.get("message") if isinstance(error, dict) else str(error)
-        raise ModelError(f"OpenRouter error: {message or error}")
+        raise ModelError(f"{vendor} error: {message or error}")
     choices = data.get("choices") or []
     if not choices:
-        raise ModelError("OpenRouter ne koi choice nahi bheji")
+        raise ModelError(f"{vendor} ne koi choice nahi bheji")
     message = choices[0].get("message") or {}
     text = message.get("content") or ""
     if isinstance(text, list):  # kuch models parts ki list bhejte hain

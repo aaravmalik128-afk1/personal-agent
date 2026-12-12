@@ -12,7 +12,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-PROVIDERS = ("gemini", "openrouter", "mock")
+PROVIDERS = ("auto", "gemini", "openrouter", "nvidia", "mock")
+
+# MODEL_PROVIDER=auto ka matlab: jo key mili hai wahi chalao, is order me.
+AUTO_ORDER = ("nvidia", "gemini", "openrouter")
 
 
 class ConfigError(RuntimeError):
@@ -94,6 +97,8 @@ class Config:
     gemini_model: str = "gemini-3.8-flash"
     openrouter_api_key: str = ""
     openrouter_model: str = ""
+    nvidia_api_key: str = ""
+    nvidia_model: str = "nvidia/nemotron-3.5-bolt-e4b"
     model_timeout: int = 60
 
     # Agent
@@ -104,6 +109,9 @@ class Config:
     history_limit: int = 40
     memory_in_prompt: int = 5
     extra_confirm_tools: list[str] = field(default_factory=list)
+    # Koi owner set na ho to pehla message karne wale ko owner banao (state me
+    # save hoke, dobara kabhi nahi badalta).
+    owner_autobind: bool = True
 
     # Logs
     log_level: str = "INFO"
@@ -152,6 +160,8 @@ class Config:
             gemini_model=get("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash",
             openrouter_api_key=get("OPENROUTER_API_KEY").strip(),
             openrouter_model=get("OPENROUTER_MODEL").strip(),
+            nvidia_api_key=get("NVIDIA_API_KEY").strip(),
+            nvidia_model=get("NVIDIA_MODEL").strip() or "nvidia/nemotron-3.5-bolt-e4b",
             model_timeout=_as_int(get("MODEL_TIMEOUT"), 60, "MODEL_TIMEOUT"),
             workspace_dir=workspace,
             memory_file=memory,
@@ -160,6 +170,7 @@ class Config:
             history_limit=_as_int(get("HISTORY_LIMIT"), 40, "HISTORY_LIMIT"),
             memory_in_prompt=_as_int(get("MEMORY_IN_PROMPT"), 5, "MEMORY_IN_PROMPT"),
             extra_confirm_tools=_as_list(get("EXTRA_CONFIRM_TOOLS")),
+            owner_autobind=_as_bool(get("OWNER_AUTOBIND"), True),
             log_level=get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
             log_format=get("LOG_FORMAT", "json").strip().lower() or "json",
             base_dir=base,
@@ -181,6 +192,16 @@ class Config:
             problems.append("TELEGRAM_BOT_TOKEN khaali hai (BotFather se token lo)")
         if self.model_provider == "gemini" and not self.gemini_api_key:
             problems.append("MODEL_PROVIDER=gemini hai par GEMINI_API_KEY khaali hai (aistudio.google.com se free key)")
+        if self.model_provider == "nvidia" and not self.nvidia_api_key:
+            problems.append(
+                "MODEL_PROVIDER=nvidia hai par NVIDIA_API_KEY khaali hai "
+                "(build.nvidia.com/settings se free key lo)"
+            )
+        if self.model_provider == "auto" and not self.resolved_provider:
+            problems.append(
+                "MODEL_PROVIDER=auto hai par koi model key nahi mili "
+                "(NVIDIA_API_KEY, GEMINI_API_KEY ya OPENROUTER_API_KEY me se ek)"
+            )
         if self.model_provider == "openrouter":
             if not self.openrouter_api_key:
                 problems.append("MODEL_PROVIDER=openrouter hai par OPENROUTER_API_KEY khaali hai")
@@ -202,14 +223,30 @@ class Config:
 
     # ------------------------------------------------------------------ misc
     @property
+    def resolved_provider(self) -> str:
+        """`auto` ko chhod ke asli provider ka naam. Koi key na ho to khaali."""
+        name = (self.model_provider or "auto").strip().lower()
+        if name != "auto":
+            return name
+        for candidate in AUTO_ORDER:
+            if str(getattr(self, f"{candidate}_api_key", "") or "").strip():
+                return candidate
+        return ""
+
+    @property
     def state_file(self) -> Path:
         return self.workspace_dir / ".state.json"
 
     def summary(self) -> dict[str, Any]:
         """Logs/`--check` ke liye - koi secret nahi."""
+        resolved = self.resolved_provider or self.model_provider
         return {
-            "provider": self.model_provider,
-            "model": self.gemini_model if self.model_provider == "gemini" else self.openrouter_model,
+            "provider": resolved,
+            "model": {
+                "gemini": self.gemini_model,
+                "openrouter": self.openrouter_model,
+                "nvidia": self.nvidia_model,
+            }.get(resolved, ""),
             "workspace": str(self.workspace_dir),
             "memory_file": str(self.memory_file),
             "allowed_chat_ids": self.allowed_chat_ids,

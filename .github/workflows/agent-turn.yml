@@ -1,41 +1,46 @@
 name: agent-turn
 
-# Har run = ek agent turn. Model + tools yahan chalte hain aur jawab Telegram pe
-# seedha jaata hai.
+# Har run = ek agent turn. Job khud Telegram se `getUpdates` karta hai, jo naya
+# mila use process karta hai, jawab Telegram pe bhejta hai, aur state repo ki
+# `agent-state` branch me wapas likh deta hai. Koi server, koi webhook, koi
+# public URL nahi.
 #
-# Primary path: cron har 5 minute pe job chalata hai, job khud Telegram se
-# getUpdates karta hai, jo naya mila use process karta hai, aur band ho jaata
-# hai. Koi server, koi webhook, koi public URL nahi.
+# State: `agent-state` branch me ek hi file `state.json.enc` - STATE_KEY secret
+# se encrypted, kyunki repo public hai aur usme tumhari baatein hain. Wahi
+# `agent/state.py` ka JSON file hai (README: "State kahan rehta hai").
 #
-# Optional fast path: dispatcher (VM pe) repository_dispatch fire karta hai,
-# phir wahi run sirf us ek update ko process karta hai.
+# Purana dispatcher fast path (repository_dispatch + Supabase `inbox`) is
+# configuration me band hai: uske liye Supabase chahiye. Zarurat ho to
+# README ka purana section dekho.
 
 on:
   # Primary path. GitHub ka minimum 5 minute hai.
   schedule:
     - cron: "*/5 * * * *"
 
-  # Optional fast path (dispatcher chalao to).
-  repository_dispatch:
-    types: [agent-turn]
-
-  # Manual run. update_id khaali = normal poll.
+  # Manual run: Actions -> agent-turn -> Run workflow. Pehli baar setup ke baad
+  # turant test karne ke liye yahi use karo (5 minute wait nahi).
   workflow_dispatch:
-    inputs:
-      update_id:
-        description: "Sirf ek update_id process karo (khaali = poll)"
-        required: false
-        default: ""
 
-# Sirf padhne ka haq. Ye workflow repo me kuch likhta nahi hai.
+# State branch push karne ke liye likhne ka haq chahiye. `on:` me pull_request
+# nahi hai (fork PR se aaya workflow secrets padh sakta hai) - neeche guard step
+# us baat ko explicit rakhta hai.
 permissions:
-  contents: read
+  contents: write
 
-# Do runs ek saath na chalein, warna dono ek hi message utha lenge. Ek chal
-# raha ho to doosra wait karta hai (cancel nahi hota).
+# Do runs ek saath na chalein: dono ek hi update utha lenge, aur state push
+# ek doosre ko overwrite kar dega. Ek chal raha ho to doosra wait karta hai.
 concurrency:
   group: agent-turn
   cancel-in-progress: false
+
+env:
+  STATE_BRANCH: agent-state
+  STATE_FILE: state/state.json
+  STATE_BLOB: state.json.enc
+  # Plaintext ka hash - isse pata chalta hai state badli ya nahi. Encryption
+  # har baar naya salt leta hai, isliye ciphertext kabhi same nahi hota.
+  STATE_SHA: state.sha256
 
 jobs:
   turn:
@@ -44,10 +49,6 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      # Public repo me secrets sirf tab safe hain jab fork ke pull_request
-      # events pe workflow na chale. Upar `on:` me pull_request hai hi nahi;
-      # ye step us baat ko explicit rakhta hai - koi trigger jodne se pehle
-      # ise padho.
       - name: Refuse pull_request events
         if: github.event_name == 'pull_request'
         run: |
@@ -78,31 +79,138 @@ jobs:
           python -m pip install --quiet playwright
           python -m playwright install --with-deps chromium
 
-      - name: Poll Telegram, ya ek dispatched update process karo
+      # ---------------------------------------------------------------- state
+      # State branch se encrypted state laao. Branch pehli baar nahi hai to
+      # khaali state se shuru (pehla run).
+      - name: Restore state
+        id: restore
         env:
-          UPDATE_ID: ${{ github.event.client_payload.update_id || inputs.update_id }}
-          # ---- secrets (Settings -> Secrets and variables -> Actions) ----
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STATE_KEY:-}" ]; then
+            echo "::error title=STATE_KEY missing::STATE_KEY secret khaali hai. Ek random key banao aur GitHub secret STATE_KEY me daalo (README: State kahan rehta hai)."
+            exit 1
+          fi
+          mkdir -p "$(dirname "$STATE_FILE")"
+          if git fetch --depth=1 origin "$STATE_BRANCH" 2>/dev/null && \
+             git cat-file -e "FETCH_HEAD:$STATE_BLOB" 2>/dev/null; then
+            git show "FETCH_HEAD:$STATE_BLOB" > "$STATE_BLOB"
+            # Galat key ho to yahi step fail hota hai - chup-chaap khaali state
+            # se shuru nahi karte, warna owner binding dobara ho jaati.
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in "$STATE_BLOB" -out "$STATE_FILE" -pass env:STATE_KEY
+            rm -f "$STATE_BLOB"
+            echo "state: $STATE_BRANCH branch se restore hui ($(wc -c < "$STATE_FILE") bytes)"
+          else
+            printf '{"tables":{},"seq":{}}' > "$STATE_FILE"
+            echo "state: koi branch nahi - pehla run, khaali state"
+          fi
+
+      # ------------------------------------------------------------- preflight
+      # Token, webhook, model key, state, owner - sab yahan check hote hain,
+      # aur kami ho to run laal hoke saaf message deta hai (chup-chaap fail nahi).
+      - name: Preflight
+        env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ALLOWED_CHAT_IDS: ${{ secrets.TELEGRAM_ALLOWED_CHAT_IDS }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          # ---- repo variables (public, secret nahi) ----
-          MODEL_PROVIDER: ${{ vars.MODEL_PROVIDER || 'gemini' }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          # auto = jo key mili hai wahi chalao (nvidia, phir gemini, phir openrouter).
+          MODEL_PROVIDER: ${{ vars.MODEL_PROVIDER || 'auto' }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+          NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL || 'nvidia/nemotron-3.5-bolt-e4b' }}
+          OWNER_AUTOBIND: ${{ vars.OWNER_AUTOBIND || 'true' }}
+          STATE_FILE: ${{ env.STATE_FILE }}
+          LOG_FORMAT: text
+        run: python -m agent.jobs.preflight
+
+      # ----------------------------------------------------------------- turn
+      - name: Poll Telegram
+        id: poll
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALLOWED_CHAT_IDS: ${{ secrets.TELEGRAM_ALLOWED_CHAT_IDS }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          MODEL_PROVIDER: ${{ vars.MODEL_PROVIDER || 'auto' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+          NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL || 'nvidia/nemotron-3.5-bolt-e4b' }}
           MAX_STEPS: ${{ vars.MAX_STEPS || '6' }}
           BROWSER_TIMEOUT: ${{ vars.BROWSER_TIMEOUT || '60' }}
+          OWNER_AUTOBIND: ${{ vars.OWNER_AUTOBIND || 'true' }}
+          STATE_FILE: ${{ env.STATE_FILE }}
           LOG_LEVEL: ${{ vars.LOG_LEVEL || 'INFO' }}
           LOG_FORMAT: json
           WORKSPACE_DIR: ./workspace
-        run: |
-          if [ -n "$UPDATE_ID" ]; then
-            echo "dispatched update: $UPDATE_ID"
-            python -m agent.jobs.turn
-          else
-            python -m agent.jobs.poll
-          fi
+        run: python -m agent.jobs.poll
 
-      # Yaad rakho: file tools per-run hain. Permanent cheez memory me daalo.
+      # ----------------------------------------------------------------- save
+      # Job fail hua ho to bhi state save karo (aadha kaam bacha rehta hai),
+      # par sirf tab jab poll chala ho - warna khaali state purani state ko
+      # overwrite kar degi.
+      - name: Save state
+        if: always() && steps.poll.outcome != 'skipped' && steps.poll.outcome != 'cancelled'
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          GIT_AUTHOR_NAME: personal-agent
+          GIT_AUTHOR_EMAIL: personal-agent@users.noreply.github.com
+          GIT_COMMITTER_NAME: personal-agent
+          GIT_COMMITTER_EMAIL: personal-agent@users.noreply.github.com
+        run: |
+          set -euo pipefail
+          if [ -z "${STATE_KEY:-}" ] || [ ! -f "$STATE_FILE" ]; then
+            echo "::error title=state not saved::state file ya STATE_KEY nahi mila - is run ka state save nahi hua."
+            exit 1
+          fi
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -in "$STATE_FILE" -out "$STATE_BLOB" -pass env:STATE_KEY
+          sha=$(sha256sum "$STATE_FILE" | cut -d' ' -f1)
+          printf '%s\n' "$sha" > "$STATE_FILE.sha"
+
+          # Ek commit, bina working tree chhere (git plumbing).
+          changed=1
+          save_attempt() {
+            blob=$(git hash-object -w "$STATE_BLOB")
+            sha_blob=$(git hash-object -w "$STATE_FILE.sha")
+            parent=""
+            if git fetch --depth=1 origin "$STATE_BRANCH" 2>/dev/null; then
+              parent=$(git rev-parse FETCH_HEAD)
+            fi
+            if [ -n "$parent" ] && [ "$(git show "$parent:$STATE_SHA" 2>/dev/null || true)" = "$sha" ]; then
+              changed=0
+              return 0
+            fi
+            index=$(mktemp); rm -f "$index"
+            export GIT_INDEX_FILE="$index"
+            if [ -n "$parent" ]; then git read-tree "$parent"; else git read-tree --empty; fi
+            git update-index --add --cacheinfo 100644,"$blob","$STATE_BLOB"
+            git update-index --add --cacheinfo 100644,"$sha_blob","$STATE_SHA"
+            tree=$(git write-tree)
+            if [ -n "$parent" ]; then
+              commit=$(git commit-tree "$tree" -p "$parent" -m "state: run $GITHUB_RUN_ID $(date -u +%FT%TZ)")
+            else
+              commit=$(git commit-tree "$tree" -m "state: run $GITHUB_RUN_ID $(date -u +%FT%TZ)")
+            fi
+            git push --quiet origin "$commit:refs/heads/$STATE_BRANCH"
+          }
+
+          for attempt in 1 2 3; do
+            changed=1
+            if save_attempt; then
+              if [ "$changed" = "0" ]; then
+                echo "state: kuch nahi badla - commit nahi kiya"
+              else
+                echo "state: $STATE_BRANCH branch pe save ho gayi"
+              fi
+              exit 0
+            fi
+            echo "state push attempt $attempt fail - dobara"
+            sleep 5
+          done
+          echo "::error title=state push failed::state $STATE_BRANCH branch pe push nahi hui. Agla run purani state se shuru hoga (kuch messages dobara process ho sakte hain)."
+          exit 1

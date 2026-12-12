@@ -35,7 +35,9 @@ SETUP_REPLY = (
     "Ye bot private hai.\n\n"
     "Aapka chat id: {chat_id}\n\n"
     "Owner: ye id .env me TELEGRAM_ALLOWED_CHAT_IDS={chat_id} daal ke restart karo "
-    "(v2 me GitHub secret TELEGRAM_ALLOWED_CHAT_IDS me)."
+    "(v2 me GitHub secret TELEGRAM_ALLOWED_CHAT_IDS me). "
+    "Ya OWNER_AUTOBIND=true (default) rakho - phir bot pe pehla message karne wala "
+    "hi owner ban jaata hai."
 )
 
 

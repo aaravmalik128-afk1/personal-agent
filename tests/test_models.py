@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from agent.config import Config
 from agent.models import build_provider
@@ -14,6 +15,7 @@ from agent.models.gemini import (
     to_contents,
 )
 from agent.models.mock import MockProvider
+from agent.models.nvidia import DEFAULT_MODEL as NVIDIA_DEFAULT_MODEL, ENDPOINT as NVIDIA_ENDPOINT, NvidiaProvider
 from agent.models.openrouter import (
     build_payload as or_payload,
     parse_response as parse_openrouter,
@@ -163,6 +165,87 @@ class OpenRouterPayloadTest(unittest.TestCase):
         reply = parse_openrouter(data)
         self.assertEqual(reply.text, "namaste")
         self.assertEqual(reply.tool_calls, [])
+
+
+class NvidiaProviderTest(unittest.TestCase):
+    """NVIDIA NIM hosted API - OpenAI-compatible, same payload as OpenRouter."""
+
+    def test_missing_key_raises_clear_error(self) -> None:
+        with self.assertRaises(ModelError) as ctx:
+            NvidiaProvider("")
+        self.assertIn("NVIDIA_API_KEY", str(ctx.exception))
+
+    def test_default_model_is_the_documented_one(self) -> None:
+        self.assertEqual(NVIDIA_DEFAULT_MODEL, "nvidia/nemotron-3.5-bolt-e4b")
+        self.assertEqual(NVIDIA_ENDPOINT, "https://integrate.api.nvidia.com/v1/chat/completions")
+        provider = NvidiaProvider("nvapi-test")
+        self.assertEqual(provider.model, NVIDIA_DEFAULT_MODEL)
+        self.assertEqual(provider.name, "nvidia")
+
+    def test_complete_posts_openai_payload_with_bearer_token(self) -> None:
+        provider = NvidiaProvider("nvapi-test", "nvidia/nemotron-3.5-bolt-e4b")
+        data = {
+            "choices": [
+                {
+                    "message": {
+                        "content": "theek hai",
+                        "tool_calls": [
+                            {"id": "call_1", "function": {"name": "web_fetch", "arguments": '{"url": "https://x.com"}'}}
+                        ],
+                    }
+                }
+            ]
+        }
+        with mock.patch("agent.models.nvidia.post_json", return_value=data) as post:
+            reply = provider.complete("system", [Message.user("hi")], [TOOL])
+
+        url, payload = post.call_args[0][0], post.call_args[0][1]
+        headers = post.call_args[1]["headers"]
+        self.assertEqual(url, NVIDIA_ENDPOINT)
+        self.assertEqual(headers["Authorization"], "Bearer nvapi-test")
+        self.assertEqual(payload["model"], "nvidia/nemotron-3.5-bolt-e4b")
+        self.assertEqual(payload["tools"][0]["function"]["name"], "web_fetch")
+        self.assertEqual(reply.text, "theek hai")
+        self.assertEqual(reply.tool_calls[0].arguments, {"url": "https://x.com"})
+
+    def test_error_payload_names_nvidia_not_openrouter(self) -> None:
+        provider = NvidiaProvider("nvapi-test")
+        with mock.patch("agent.models.nvidia.post_json", return_value={"error": {"message": "quota"}}):
+            with self.assertRaises(ModelError) as ctx:
+                provider.complete("s", [Message.user("hi")], [])
+        self.assertIn("NVIDIA error", str(ctx.exception))
+        self.assertNotIn("OpenRouter", str(ctx.exception))
+
+
+class AutoProviderTest(unittest.TestCase):
+    """MODEL_PROVIDER=auto: jo key mili hai wahi chalti hai."""
+
+    def test_nvidia_key_wins_in_auto(self) -> None:
+        config = Config.from_mapping({"MODEL_PROVIDER": "auto", "NVIDIA_API_KEY": "k"})
+        self.assertEqual(config.resolved_provider, "nvidia")
+        self.assertEqual(build_provider(config).name, "nvidia")
+
+    def test_gemini_still_works_alone(self) -> None:
+        config = Config.from_mapping({"MODEL_PROVIDER": "auto", "GEMINI_API_KEY": "k"})
+        self.assertEqual(build_provider(config).name, "gemini")
+
+    def test_openrouter_still_works_alone(self) -> None:
+        config = Config.from_mapping(
+            {"MODEL_PROVIDER": "auto", "OPENROUTER_API_KEY": "k", "OPENROUTER_MODEL": "x:free"}
+        )
+        self.assertEqual(build_provider(config).name, "openrouter")
+
+    def test_no_key_at_all_raises(self) -> None:
+        config = Config.from_mapping({"MODEL_PROVIDER": "auto"})
+        with self.assertRaises(ModelError) as ctx:
+            build_provider(config)
+        self.assertIn("NVIDIA_API_KEY", str(ctx.exception))
+
+    def test_explicit_provider_is_not_overridden(self) -> None:
+        config = Config.from_mapping(
+            {"MODEL_PROVIDER": "gemini", "GEMINI_API_KEY": "g", "NVIDIA_API_KEY": "n"}
+        )
+        self.assertEqual(build_provider(config).name, "gemini")
 
 
 if __name__ == "__main__":

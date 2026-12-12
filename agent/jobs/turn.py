@@ -43,6 +43,7 @@ from ..media import (
 )
 from ..models.base import Message, ModelError, Provider
 from ..runtime import AgentReply, AgentRuntime
+from ..state import open_state, state_label
 from ..store import (
     INBOX_TABLE,
     BotState,
@@ -51,17 +52,20 @@ from ..store import (
     ConversationStore,
     SupabaseMemory,
 )
-from ..supabase import SupabaseClient, SupabaseError
+from ..supabase import SupabaseError
 from ..telegram import TelegramClient, TelegramError, split_message
 from ..tools import build_default_registry
 
 DRAIN_BATCH = 5
 
 
+OWNER_KEY = "owner_chat_id"
+
+
 @dataclass
 class JobContext:
     config: Config
-    supabase: SupabaseClient
+    supabase: Any
     conversations: ConversationStore
     memory: SupabaseMemory
     telegram: Any
@@ -80,11 +84,51 @@ class JobContext:
         """Config se policy; ek hi jagah se sab tier decisions."""
         if self.policy is None:
             self.policy = build_policy(
-                owners=self.config.allowed_chat_ids,
+                owners=self.config.allowed_chat_ids or stored_owner(self.bot_state),
                 trusted=self.config.trusted_chat_ids,
                 trusted_tools=self.config.trusted_tools or None,
             )
         return self.policy
+
+    def bind_owner_if_needed(self, chat_id: int) -> int | None:
+        """Koi owner na ho to pehla message karne wale ko owner banao.
+
+        Chat id state store me save hoti hai (aur wahin se agli baar padhi
+        jaati hai), isliye binding ek baar hoti hai aur kabhi badalti nahi.
+        Save fail ho to owner nahi banate - fail closed, warna har run me naya
+        owner ban jaata.
+        """
+        if self.effective_policy().owners:
+            return None
+        if not self.config.owner_autobind:
+            return None
+        try:
+            chat_id = int(chat_id)
+        except (TypeError, ValueError):
+            return None
+        try:
+            self.bot_state.set(OWNER_KEY, chat_id)
+        except SupabaseError as exc:
+            log_event(self.logger, "owner_bind_failed", chat_id=chat_id, error=str(exc))
+            return None
+        self.effective_policy().owners.add(chat_id)
+        log_event(self.logger, "owner_bound", chat_id=chat_id)
+        return chat_id
+
+
+def stored_owner(state: BotState) -> list[int]:
+    """State me pehle se bound owner (ho to), warna khaali list."""
+    try:
+        value = state.get(OWNER_KEY)
+    except SupabaseError as exc:  # pragma: no cover - backend down
+        log_event(logging.getLogger("agent.job"), "owner_read_failed", error=str(exc))
+        return []
+    if value in (None, ""):
+        return []
+    try:
+        return [int(value)]
+    except (TypeError, ValueError):
+        return []
 
 
 def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) -> JobContext:
@@ -94,17 +138,16 @@ def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) ->
     config.validate(require_telegram=True)
     config.prepare()
 
-    supabase = SupabaseClient(
-        values.get("SUPABASE_URL", ""),
-        values.get("SUPABASE_SERVICE_KEY", ""),
-        timeout=float(values.get("SUPABASE_TIMEOUT") or 20),
-    )
+    # State: Supabase (agar keys di hain) warna repo ki state file.
+    supabase = open_state(values, timeout=float(values.get("SUPABASE_TIMEOUT") or 20))
     conversations = ConversationStore(supabase)
     memory = SupabaseMemory(supabase)
     tasks = TaskStore(supabase)
     provider: Provider = build_provider(config)
+    bot_state = BotState(supabase)
+    # Owner: secret me diya hua, ya state me pehle se bound (autobind).
     policy = build_policy(
-        owners=config.allowed_chat_ids,
+        owners=config.allowed_chat_ids or stored_owner(bot_state),
         trusted=config.trusted_chat_ids,
         trusted_tools=config.trusted_tools or None,
     )
@@ -132,6 +175,12 @@ def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) ->
         policy=policy,
     )
     telegram = telegram or TelegramClient(config.telegram_bot_token, timeout=30)
+    logging.getLogger("agent.job").info(
+        "context_ready state=%s owners=%s provider=%s",
+        state_label(supabase),
+        sorted(policy.owners),
+        config.model_provider,
+    )
     return JobContext(
         config=config,
         supabase=supabase,
@@ -140,7 +189,7 @@ def build_context(env: Mapping[str, str] | None = None, telegram: Any = None) ->
         telegram=telegram,
         runtime=runtime,
         logger=logging.getLogger("agent.job"),
-        state=BotState(supabase),
+        state=bot_state,
         policy=policy,
     )
 
@@ -214,7 +263,7 @@ def notify_owner(ctx: JobContext, chat_id: int, text: str) -> None:
 
     snippet = " ".join((text or "").split())[:80] or "(khaali message)"
     line = f"Naya chat {chat_id} ne likha: {snippet}"
-    for owner in ctx.config.allowed_chat_ids:
+    for owner in sorted(ctx.effective_policy().owners):
         try:
             ctx.telegram.send_message(owner, line)
         except TelegramError as exc:
@@ -359,6 +408,7 @@ def process_row(ctx: JobContext, row: dict[str, Any]) -> str:
     """Ek inbox row process karo (dispatcher ka fast path)."""
     chat_id = int(row.get("chat_id") or 0)
     update_id = int(row.get("update_id") or 0)
+    ctx.bind_owner_if_needed(chat_id)
 
     if ctx.effective_policy().tier(chat_id) == TIER_STRANGER:
         delete_row(ctx, row)
@@ -389,6 +439,7 @@ def process_row(ctx: JobContext, row: dict[str, Any]) -> str:
 def process_update(ctx: JobContext, row: dict[str, Any]) -> str:
     """Ek getUpdates wala update process karo (polling - primary path)."""
     chat_id = int(row.get("chat_id") or 0)
+    ctx.bind_owner_if_needed(chat_id)
     if ctx.effective_policy().tier(chat_id) == TIER_STRANGER:
         return handle_stranger(ctx, row)
     status, _reply = conversation_turn(

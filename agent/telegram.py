@@ -218,6 +218,17 @@ class TelegramClient:
             raise TelegramError("download: file bahut badi hai")
         return data
 
+    def get_me(self) -> dict[str, Any]:
+        """Bot ka apna record - token theek hai ya nahi, yahi sabse saaf check."""
+        return self.call("getMe", {}) or {}
+
+    def get_webhook_info(self) -> dict[str, Any]:
+        return self.call("getWebhookInfo", {}) or {}
+
+    def delete_webhook(self) -> None:
+        """getUpdates aur webhook saath nahi chal sakte (HTTP 409)."""
+        self.call("deleteWebhook", {})
+
     def set_my_commands(self, commands: list[tuple[str, str]]) -> None:
         self.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in commands]})
 

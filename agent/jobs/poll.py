@@ -23,7 +23,8 @@ import sys
 from typing import Any, Mapping, Sequence
 
 from ..config import ConfigError
-from ..logs import log_event, setup_logging
+from ..logs import annotate_error, log_event, setup_logging
+from ..state import state_label
 from ..models.base import ModelError
 from ..store import BotState
 from ..supabase import SupabaseError
@@ -38,6 +39,10 @@ MAX_UPDATES_PER_RUN = 40   # ek run me kitne process karein (spam se bachne ke l
 WEBHOOK_HINT = (
     "Telegram getUpdates mana kar raha hai - bot pe webhook set hai. Hatao: "
     "curl -X POST 'https://api.telegram.org/bot<TOKEN>/deleteWebhook'"
+)
+TOKEN_HINT = (
+    "Telegram ne TELEGRAM_BOT_TOKEN reject kar diya. @BotFather -> /mybots -> API Token "
+    "se naya token lo, aur GitHub secret TELEGRAM_BOT_TOKEN update karo."
 )
 
 OK_STATUSES = {"ok", "duplicate", "blocked", "stranger", "model-error"}
@@ -57,11 +62,23 @@ def run(env: Mapping[str, str] | None = None) -> int:
         ctx = build_context(values)
     except (ConfigError, ModelError, SupabaseError) as exc:
         log_event(logger, "poll_setup_failed", error=str(exc))
+        annotate_error(str(exc), title="poll setup failed")
         print(f"setup failed: {exc}", file=sys.stderr)
         return 2
 
-    if not ctx.config.allowed_chat_ids:
-        log_event(logger, "allowlist_empty", hint="TELEGRAM_ALLOWED_CHAT_IDS khaali hai - koi reply nahi jaayega")
+    log_event(
+        logger,
+        "poll_start",
+        state=state_label(ctx.supabase),
+        owners=sorted(ctx.effective_policy().owners),
+        autobind=ctx.config.owner_autobind,
+    )
+    if not ctx.config.allowed_chat_ids and not ctx.effective_policy().owners:
+        log_event(
+            logger,
+            "allowlist_empty",
+            hint="TELEGRAM_ALLOWED_CHAT_IDS khaali hai - pehla message karne wala owner banega",
+        )
 
     state = BotState(ctx.supabase)
     try:
@@ -77,9 +94,16 @@ def run(env: Mapping[str, str] | None = None) -> int:
             message = str(exc)
             if "409" in message or "webhook" in message.lower():
                 log_event(logger, "webhook_conflict", error=message)
+                annotate_error(WEBHOOK_HINT, title="webhook conflict")
                 print(WEBHOOK_HINT, file=sys.stderr)
                 return 3
+            if "401" in message or "Unauthorized" in message:
+                log_event(logger, "token_rejected", error=message)
+                annotate_error(TOKEN_HINT, title="token rejected")
+                print(TOKEN_HINT, file=sys.stderr)
+                return 1
             log_event(logger, "get_updates_failed", error=message)
+            annotate_error(f"getUpdates fail hua: {message}", title="telegram")
             return 1
 
         if not updates:

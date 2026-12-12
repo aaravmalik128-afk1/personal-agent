@@ -80,3 +80,17 @@ def setup_logging(level: str = "INFO", fmt: str = "json", stream=None) -> None:
 def log_event(logger: logging.Logger, event: str, level: int = logging.INFO, **fields: Any) -> None:
     """Ek structured event likho."""
     logger.log(level, event, extra={"fields": fields})
+
+
+def annotate_error(message: str, title: str = "agent setup") -> None:
+    """GitHub Actions ke log me laal error line (run ke top pe dikhti hai).
+
+    Actions annotation ek hi line ka hota hai, isliye newline flatten karte hain.
+    """
+    flat = " ".join(str(message).split())
+    print(f"::error title={title}::{flat}", file=sys.stderr)
+
+
+def annotate_notice(message: str) -> None:
+    flat = " ".join(str(message).split())
+    print(f"::notice::{flat}", file=sys.stderr)

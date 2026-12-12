@@ -16,6 +16,7 @@ from agent.jobs import turn as job
 from agent.models.base import ModelError, ModelReply, ToolCall
 from agent.models.mock import MockProvider
 from agent.runtime import AgentRuntime
+from agent.state import JsonStateClient
 from agent.store import ConversationStore, SupabaseMemory
 from agent.tools import build_default_registry
 from agent.tools.base import SIDE_EFFECT_OUTBOUND, Tool, ToolRegistry, ToolResult
@@ -247,15 +248,19 @@ class RunTest(JobTestBase):
         self.assertEqual(code, 0)
         self.assertEqual(fake.tables["inbox"], [])
 
-    def test_build_context_needs_supabase(self) -> None:
+    def test_build_context_uses_state_file_without_supabase(self) -> None:
+        # Supabase optional hai: keys na ho to state JSON file me jaati hai.
+        state_file = self.root / "state" / "state.json"
         env = {
             "MODEL_PROVIDER": "mock",
             "TELEGRAM_BOT_TOKEN": "t",
             "TELEGRAM_ALLOWED_CHAT_IDS": str(CHAT),
             "WORKSPACE_DIR": str(self.root / "ws2"),
+            "STATE_FILE": str(state_file),
         }
-        with self.assertRaises(Exception):
-            job.build_context(env)
+        ctx = job.build_context(env, telegram=FakeTelegram())
+        self.assertIsInstance(ctx.supabase, JsonStateClient)
+        self.assertEqual(ctx.supabase.path, state_file)
 
     def test_build_context_wires_everything(self) -> None:
         env = {
