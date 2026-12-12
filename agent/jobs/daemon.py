@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 from ..config import ConfigError
-from ..logs import annotate_error, log_event, setup_logging
+from ..logs import annotate_error, annotate_warning, log_event, setup_logging
 from ..models.base import ModelError
 from ..state import state_label
 from ..store import BotState
@@ -68,6 +68,18 @@ class Settings:
     long_poll_seconds: int = LONG_POLL_SECONDS
     max_updates: int = MAX_UPDATES_PER_CYCLE
     save_cmd: str = ""
+
+
+def set_step_output(name: str, value: str) -> None:
+    """GitHub step output - workflow isse aage ke steps ko rok sakta hai."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(f"{name}={value}\n")
+    except OSError:  # pragma: no cover - output optional hai
+        pass
 
 
 def update_date(update: Mapping[str, Any]) -> float | None:
@@ -121,6 +133,19 @@ def run_save_hook(cmd: str, logger: logging.Logger, note: str = "") -> bool:
     return False
 
 
+def _exit_on_stop(stop: threading.Event, finalize: Callable[[], None]) -> None:
+    """SIGTERM/cancel: long poll ka intezaar kiye bina save karke niklo.
+
+    Warna process blocked socket read me pada rehta hai aur GitHub usse hard
+    kill kar deta hai - us case me purana poller zinda reh jaata hai aur naye
+    poller ko 409 deta rehta hai.
+    """
+    stop.wait()
+    finalize()
+    logging.shutdown()
+    os._exit(0)
+
+
 def _install_signals(stop: threading.Event) -> None:
     def handler(_signum: int, _frame: Any) -> None:
         stop.set()
@@ -150,7 +175,8 @@ def run(
         long_poll_seconds=int(values.get("POLL_TIMEOUT") or LONG_POLL_SECONDS),
         save_cmd=str(values.get("STATE_SAVE_CMD") or ""),
     )
-    stop = stop or threading.Event()
+    _given_stop = stop
+    stop = stop if stop is not None else threading.Event()
     _install_signals(stop)
 
     try:
@@ -166,6 +192,21 @@ def run(
         offset = int(state.get(OFFSET_KEY, 0) or 0)
     except (TypeError, ValueError):
         offset = 0
+
+    saved = threading.Event()
+
+    def finalize() -> None:
+        if saved.is_set():
+            return
+        saved.set()
+        run_save_hook(opts.save_cmd, logger)
+
+    if stop is not _given_stop:
+        # Production (koi stop event bahar se nahi diya): signal pe turant save
+        # karke niklo, long poll ka intezaar nahi.
+        threading.Thread(
+            target=_exit_on_stop, args=(stop, finalize), daemon=True
+        ).start()
 
     deadline = clock() + float(opts.budget_minutes) * 60
     handled_total = 0
@@ -190,10 +231,25 @@ def run(
             updates = ctx.telegram.get_updates(offset, timeout=opts.long_poll_seconds)
         except TelegramError as exc:
             message = str(exc)
-            if "409" in message or "webhook" in message.lower():
+            if "webhook" in message.lower():
                 log_event(logger, "webhook_conflict", error=message)
                 annotate_error(WEBHOOK_HINT, title="webhook conflict")
                 exit_code = 3
+                break
+            if "409" in message:
+                # Doosra poller pehle se chal raha hai (jaise purana run jo
+                # cancel hone ke baad bhi zinda hai). Ye failure nahi hai -
+                # wo poller kaam kar raha hai, hum chup-chaap hat jaate hain.
+                log_event(logger, "another_poller", error=message)
+                # Backup save band karo: wo purana poller state save kar raha
+                # hai, hum apni purani copy se usse overwrite nahi karte.
+                set_step_output("stand_down", "true")
+                annotate_warning(
+                    "Doosra poller pehle se chal raha hai (Telegram 409), isliye ye run "
+                    "ruk gaya. Wo poller messages ka jawab de raha hai. Agar 5 minute se "
+                    "zyada aisa ho to purana run cancel karo: Actions -> purana run -> Cancel."
+                )
+                exit_code = 0
                 break
             if "401" in message or "Unauthorized" in message:
                 log_event(logger, "token_rejected", error=message)
@@ -243,7 +299,7 @@ def run(
             run_save_hook(opts.save_cmd, logger, note=note)
 
     # Normal stop (budget, cancel, SIGTERM): aakhri save.
-    run_save_hook(opts.save_cmd, logger)
+    finalize()
     log_event(logger, "daemon_stop", handled=handled_total, offset=offset, exit_code=exit_code)
     return exit_code
 

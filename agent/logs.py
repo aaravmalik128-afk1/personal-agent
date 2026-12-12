@@ -91,6 +91,11 @@ def annotate_error(message: str, title: str = "agent setup") -> None:
     print(f"::error title={title}::{flat}", file=sys.stderr)
 
 
+def annotate_warning(message: str) -> None:
+    flat = " ".join(str(message).split())
+    print(f"::warning::{flat}", file=sys.stderr)
+
+
 def annotate_notice(message: str) -> None:
     flat = " ".join(str(message).split())
     print(f"::notice::{flat}", file=sys.stderr)

@@ -162,7 +162,9 @@ jobs:
       # Poller ke baad ek aur save. Cancel/timeout pe GitHub aage ke steps
       # nahi chalata - us case me poller khud save karke nikalta hai.
       - name: Save state
-        if: always() && steps.poll.outcome != 'skipped'
+        # stand_down = doosra poller chal raha hai; wo state save kar raha hai,
+        # isliye hum apni purani copy se overwrite nahi karte.
+        if: always() && steps.poll.outcome != 'skipped' && steps.poll.outputs.stand_down != 'true'
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
           GIT_AUTHOR_NAME: personal-agent

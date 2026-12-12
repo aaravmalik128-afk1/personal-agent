@@ -209,7 +209,13 @@ class DaemonTest(unittest.TestCase):
     # ---------------------------------------------------------------- errors
     def test_webhook_conflict_is_loud_and_exits(self) -> None:
         clock = FakeClock()
-        telegram = FakeDaemonTelegram(errors=["getUpdates: HTTP 409 Conflict"], clock=clock)
+        telegram = FakeDaemonTelegram(
+            errors=[
+                "getUpdates: HTTP 409 {\"ok\":false,\"error_code\":409,"
+                "\"description\":\"Conflict: can't use getUpdates method while webhook is active\"}"
+            ],
+            clock=clock,
+        )
         ctx = self.make_ctx(telegram)
 
         code, _out, err = self.run_daemon(ctx, telegram, budget=10, clock=clock)
@@ -217,6 +223,31 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("::error", err)
         self.assertIn("webhook", err.lower())
+
+    def test_second_poller_stands_down_instead_of_failing(self) -> None:
+        # "terminated by other getUpdates request" = doosra poller chal raha
+        # hai. Wo jawab de raha hai, isliye ye run fail nahi hota.
+        clock = FakeClock()
+        telegram = FakeDaemonTelegram(
+            errors=[
+                "getUpdates: HTTP 409 {\"ok\":false,\"error_code\":409,"
+                "\"description\":\"Conflict: terminated by other getUpdates request; "
+                "make sure that only one bot instance is running\"}"
+            ],
+            clock=clock,
+        )
+        ctx = self.make_ctx(telegram)
+
+        out_file = self.root / "gh_output"
+        out_file.write_text("", encoding="utf-8")
+        with mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(out_file)}):
+            code, _out, err = self.run_daemon(ctx, telegram, budget=10, clock=clock)
+
+        self.assertIn("stand_down=true", out_file.read_text(encoding="utf-8"))
+        self.assertEqual(code, 0, "duplicate poller pe run laal nahi hota")
+        self.assertIn("::warning", err)
+        self.assertNotIn("::error", err)
+        self.assertIn("Doosra poller", err)
 
     def test_rejected_token_is_loud_and_exits(self) -> None:
         clock = FakeClock()
