@@ -85,14 +85,21 @@ def update_date(update: Mapping[str, Any]) -> float | None:
     return value or None
 
 
-def run_save_hook(cmd: str, logger: logging.Logger) -> bool:
-    """`STATE_SAVE_CMD` chalao (state ko branch pe push karta hai)."""
+def run_save_hook(cmd: str, logger: logging.Logger, note: str = "") -> bool:
+    """`STATE_SAVE_CMD` chalao (state ko branch pe push karta hai).
+
+    `note` commit message me jaata hai (jaise "lag=3.2s upd=123"), isliye
+    latency branch ke history me dikhti hai - message ka content nahi.
+    """
     if not cmd.strip():
         return True
+    env = dict(os.environ)
+    if note:
+        env["SAVE_NOTE"] = " ".join(str(note).split())[:80]
     for attempt in range(1, SAVE_RETRIES + 1):
         try:
             done = subprocess.run(
-                shlex.split(cmd), capture_output=True, text=True, timeout=180, check=False
+                shlex.split(cmd), capture_output=True, text=True, timeout=180, check=False, env=env
             )
         except (OSError, subprocess.SubprocessError) as exc:
             log_event(logger, "state_save_error", attempt=attempt, error=str(exc))
@@ -232,7 +239,8 @@ def run(
             state.set(OFFSET_KEY, offset)
             handled_total += 1
             # Har message ke baad state branch pe save - job mare to bhi kuch na jaye.
-            run_save_hook(opts.save_cmd, logger)
+            note = f"lag={lag}s upd={update_id}" if lag is not None else f"upd={update_id}"
+            run_save_hook(opts.save_cmd, logger, note=note)
 
     # Normal stop (budget, cancel, SIGTERM): aakhri save.
     run_save_hook(opts.save_cmd, logger)

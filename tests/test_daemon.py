@@ -148,6 +148,20 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(run.call_count, 3)
         self.assertEqual(len(ctx.telegram.sent), 2)
 
+    def test_save_hook_gets_latency_note(self) -> None:
+        clock = FakeClock()
+        arrived = clock.now - 3.0
+        telegram = FakeDaemonTelegram([[text_update(9, "hi", date=arrived)]], clock=clock)
+        ctx = self.make_ctx(telegram)
+
+        with mock.patch.object(daemon.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+            self.run_daemon(ctx, telegram, budget=0.05, save_cmd="bash save.sh", clock=clock)
+
+        note = run.call_args_list[0].kwargs["env"]["SAVE_NOTE"]
+        self.assertIn("lag=3.0s", note)
+        self.assertIn("upd=9", note)
+
     def test_save_hook_failure_does_not_stop_polling(self) -> None:
         clock = FakeClock()
         telegram = FakeDaemonTelegram(

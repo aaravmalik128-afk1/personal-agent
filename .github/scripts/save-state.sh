@@ -42,7 +42,10 @@ save_attempt() {
   git update-index --add --cacheinfo 100644,"$blob","$STATE_BLOB"
   git update-index --add --cacheinfo 100644,"$sha_blob","$STATE_SHA"
   tree=$(git write-tree)
-  message="state: run ${GITHUB_RUN_ID:-local} $(date -u +%FT%TZ)"
+  # SAVE_NOTE daemon deta hai (jaise "lag=3.2s upd=123") - latency history me
+  # dikhti rehti hai, message ka content nahi.
+  note=$(printf '%s' "${SAVE_NOTE:-}" | tr -d '\r\n' | cut -c1-80)
+  message="state: run ${GITHUB_RUN_ID:-local}${note:+ $note} $(date -u +%FT%TZ)"
   if [ -n "$parent" ]; then
     commit=$(git commit-tree "$tree" -p "$parent" -m "$message")
   else
