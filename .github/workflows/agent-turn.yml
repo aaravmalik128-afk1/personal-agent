@@ -1,25 +1,27 @@
 name: agent-turn
 
-# Har run = ek agent turn. Job khud Telegram se `getUpdates` karta hai, jo naya
-# mila use process karta hai, jawab Telegram pe bhejta hai, aur state repo ki
-# `agent-state` branch me wapas likh deta hai. Koi server, koi webhook, koi
-# public URL nahi.
+# Ek long-lived poller. Job shuru hote hi Telegram ko long-poll karna shuru
+# karta hai (getUpdates, 25s wait), isliye message aane ke 2-5 second me jawab
+# chala jaata hai - 5 minute ka cron intezaar nahi.
 #
-# State: `agent-state` branch me ek hi file `state.json.enc` - STATE_KEY secret
-# se encrypted, kyunki repo public hai aur usme tumhari baatein hain. Wahi
-# `agent/state.py` ka JSON file hai (README: "State kahan rehta hai").
+# GitHub ka job cap 6 ghante hai, isliye:
+#   * poller khud ~5.5 ghante baad exit karta hai (exit 0, fail nahi),
+#   * cron har 10 minute pe ek restart taiyar rakhta hai,
+#   * `concurrency` group ek hi poller chalne deta hai (naya chalu wale ko
+#     kill nahi karta, wo queue me baithta hai aur turant shuru hota hai).
+# Message jo is chhote gap me aaye, Telegram ke paas 24 ghante queue me rehta
+# hai - kho nahi jaata.
 #
-# Purana dispatcher fast path (repository_dispatch + Supabase `inbox`) is
-# configuration me band hai: uske liye Supabase chahiye. Zarurat ho to
-# README ka purana section dekho.
+# State: `agent-state` branch me ek file `state.json.enc` (STATE_KEY secret se
+# encrypted, kyunki repo public hai). Poller har message ke baad save karta
+# hai, isliye job mare ya cancel ho to bhi kuch nahi jaata.
 
 on:
-  # Primary path. GitHub ka minimum 5 minute hai.
+  # Restart ke liye. Chal raha poller isse disturb nahi hota (concurrency).
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/10 * * * *"
 
-  # Manual run: Actions -> agent-turn -> Run workflow. Pehli baar setup ke baad
-  # turant test karne ke liye yahi use karo (5 minute wait nahi).
+  # Manual run: Actions -> agent-turn -> Run workflow.
   workflow_dispatch:
 
 # State branch push karne ke liye likhne ka haq chahiye. `on:` me pull_request
@@ -28,8 +30,8 @@ on:
 permissions:
   contents: write
 
-# Do runs ek saath na chalein: dono ek hi update utha lenge, aur state push
-# ek doosre ko overwrite kar dega. Ek chal raha ho to doosra wait karta hai.
+# Ek hi poller: do pollers ek hi update utha lenge aur state ek doosre ko
+# overwrite kar degi. cancel-in-progress=false matlab chalu wala nahi marta.
 concurrency:
   group: agent-turn
   cancel-in-progress: false
@@ -38,15 +40,14 @@ env:
   STATE_BRANCH: agent-state
   STATE_FILE: state/state.json
   STATE_BLOB: state.json.enc
-  # Plaintext ka hash - isse pata chalta hai state badli ya nahi. Encryption
-  # har baar naya salt leta hai, isliye ciphertext kabhi same nahi hota.
   STATE_SHA: state.sha256
 
 jobs:
   turn:
     runs-on: ubuntu-latest
-    # GitHub ka ceiling 6 ghante hai; humein 10 minute bhi bahut hai.
-    timeout-minutes: 10
+    # GitHub ka cap 6 ghante (360 min) hai. Poller 330 min pe khud rukta hai,
+    # isliye platform kabhi beech me nahi kaatta.
+    timeout-minutes: 350
 
     steps:
       - name: Refuse pull_request events
@@ -64,8 +65,7 @@ jobs:
           python-version: "3.12"
 
       # Core agent ke zero dependencies hain; Playwright sirf browser_research
-      # ke liye chahiye. Pehli baar ~60-90s lagta hai, cache ke baad kam.
-      # Band karna ho to repo variable BROWSER_ENABLED=false kar do.
+      # ke liye chahiye. Ek hi baar per ~6 ghante, isliye cache ka fayda hai.
       - name: Cache Playwright browsers
         if: vars.BROWSER_ENABLED != 'false'
         uses: actions/cache@v4
@@ -80,10 +80,7 @@ jobs:
           python -m playwright install --with-deps chromium
 
       # ---------------------------------------------------------------- state
-      # State branch se encrypted state laao. Branch pehli baar nahi hai to
-      # khaali state se shuru (pehla run).
       - name: Restore state
-        id: restore
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         run: |
@@ -108,8 +105,6 @@ jobs:
           fi
 
       # ------------------------------------------------------------- preflight
-      # Token, webhook, model key, state, owner - sab yahan check hote hain,
-      # aur kami ho to run laal hoke saaf message deta hai (chup-chaap fail nahi).
       - name: Preflight
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -127,8 +122,10 @@ jobs:
           LOG_FORMAT: text
         run: python -m agent.jobs.preflight
 
-      # ----------------------------------------------------------------- turn
-      - name: Poll Telegram
+      # ------------------------------------------------------------------ poll
+      # Yahan job ghanton chalta hai. Har message ka jawab turant jaata hai
+      # aur state turant save hoti hai.
+      - name: Poll (continuous)
         id: poll
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -144,73 +141,32 @@ jobs:
           BROWSER_TIMEOUT: ${{ vars.BROWSER_TIMEOUT || '60' }}
           OWNER_AUTOBIND: ${{ vars.OWNER_AUTOBIND || 'true' }}
           STATE_FILE: ${{ env.STATE_FILE }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          STATE_BRANCH: ${{ env.STATE_BRANCH }}
+          STATE_BLOB: ${{ env.STATE_BLOB }}
+          STATE_SHA: ${{ env.STATE_SHA }}
+          GIT_AUTHOR_NAME: personal-agent
+          GIT_AUTHOR_EMAIL: personal-agent@users.noreply.github.com
+          GIT_COMMITTER_NAME: personal-agent
+          GIT_COMMITTER_EMAIL: personal-agent@users.noreply.github.com
+          # Har message ke baad state branch pe save (ye script wahi hai jo
+          # neeche backup step chalata hai).
+          STATE_SAVE_CMD: bash .github/scripts/save-state.sh
+          DAEMON_BUDGET_MINUTES: "330"
           LOG_LEVEL: ${{ vars.LOG_LEVEL || 'INFO' }}
           LOG_FORMAT: json
           WORKSPACE_DIR: ./workspace
-        run: python -m agent.jobs.poll
+        run: python -m agent.jobs.daemon
 
-      # ----------------------------------------------------------------- save
-      # Job fail hua ho to bhi state save karo (aadha kaam bacha rehta hai),
-      # par sirf tab jab poll chala ho - warna khaali state purani state ko
-      # overwrite kar degi.
+      # ---------------------------------------------------------------- backup
+      # Poller ke baad ek aur save. Cancel/timeout pe GitHub aage ke steps
+      # nahi chalata - us case me poller khud save karke nikalta hai.
       - name: Save state
-        if: always() && steps.poll.outcome != 'skipped' && steps.poll.outcome != 'cancelled'
+        if: always() && steps.poll.outcome != 'skipped'
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
           GIT_AUTHOR_NAME: personal-agent
           GIT_AUTHOR_EMAIL: personal-agent@users.noreply.github.com
           GIT_COMMITTER_NAME: personal-agent
           GIT_COMMITTER_EMAIL: personal-agent@users.noreply.github.com
-        run: |
-          set -euo pipefail
-          if [ -z "${STATE_KEY:-}" ] || [ ! -f "$STATE_FILE" ]; then
-            echo "::error title=state not saved::state file ya STATE_KEY nahi mila - is run ka state save nahi hua."
-            exit 1
-          fi
-          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
-            -in "$STATE_FILE" -out "$STATE_BLOB" -pass env:STATE_KEY
-          sha=$(sha256sum "$STATE_FILE" | cut -d' ' -f1)
-          printf '%s\n' "$sha" > "$STATE_FILE.sha"
-
-          # Ek commit, bina working tree chhere (git plumbing).
-          changed=1
-          save_attempt() {
-            blob=$(git hash-object -w "$STATE_BLOB")
-            sha_blob=$(git hash-object -w "$STATE_FILE.sha")
-            parent=""
-            if git fetch --depth=1 origin "$STATE_BRANCH" 2>/dev/null; then
-              parent=$(git rev-parse FETCH_HEAD)
-            fi
-            if [ -n "$parent" ] && [ "$(git show "$parent:$STATE_SHA" 2>/dev/null || true)" = "$sha" ]; then
-              changed=0
-              return 0
-            fi
-            index=$(mktemp); rm -f "$index"
-            export GIT_INDEX_FILE="$index"
-            if [ -n "$parent" ]; then git read-tree "$parent"; else git read-tree --empty; fi
-            git update-index --add --cacheinfo 100644,"$blob","$STATE_BLOB"
-            git update-index --add --cacheinfo 100644,"$sha_blob","$STATE_SHA"
-            tree=$(git write-tree)
-            if [ -n "$parent" ]; then
-              commit=$(git commit-tree "$tree" -p "$parent" -m "state: run $GITHUB_RUN_ID $(date -u +%FT%TZ)")
-            else
-              commit=$(git commit-tree "$tree" -m "state: run $GITHUB_RUN_ID $(date -u +%FT%TZ)")
-            fi
-            git push --quiet origin "$commit:refs/heads/$STATE_BRANCH"
-          }
-
-          for attempt in 1 2 3; do
-            changed=1
-            if save_attempt; then
-              if [ "$changed" = "0" ]; then
-                echo "state: kuch nahi badla - commit nahi kiya"
-              else
-                echo "state: $STATE_BRANCH branch pe save ho gayi"
-              fi
-              exit 0
-            fi
-            echo "state push attempt $attempt fail - dobara"
-            sleep 5
-          done
-          echo "::error title=state push failed::state $STATE_BRANCH branch pe push nahi hui. Agla run purani state se shuru hoga (kuch messages dobara process ho sakte hain)."
-          exit 1
+        run: bash .github/scripts/save-state.sh

@@ -10,9 +10,9 @@ Card ki zarurat nahi, koi telemetry nahi.
 
 | | **v2: GitHub Actions (default)** | **v1: polling process** |
 | --- | --- | --- |
-| Kahan chalta hai | GitHub runner, har 5 minute | ek chhoti VM / laptop, 24x7 |
+| Kahan chalta hai | GitHub runner, ek job ~5.5 ghante | ek chhoti VM / laptop, 24x7 |
 | Server chahiye | **nahi** - koi port, domain, SSL nahi | haan |
-| Jawab ka time | **~5 minute** | 2-10 second |
+| Jawab ka time | **~3 second** (poller chalu ho to) | 2-10 second |
 | State | repo ki `agent-state` branch (encrypted) | local file |
 | Kharcha | public repo = Actions minutes free | VM ka |
 | Setup | 10-15 minute | 5 minute |
@@ -22,13 +22,14 @@ Dono ek hi `agent/` code chalate hain - turn logic, tools, safety gate sab same.
 ## v2 kaise chalta hai
 
 ```
-GitHub Actions (cron: har 5 minute)
+GitHub Actions (ek job, ~5.5 ghante chalta hai)
    1. `agent-state` branch se state laao (STATE_KEY se decrypt)
-   2. python -m agent.jobs.poll -> Telegram getUpdates -> jo naya hai
-   3. us chat ki history + pending confirmation (state file se)
+   2. python -m agent.jobs.daemon -> getUpdates long poll (25s wait)
+   3. message aaya -> us chat ki history + pending confirmation (state file se)
    4. model + tools (v1 ka AgentRuntime, wahi safety gate)
-   5. jawab seedha Telegram pe
-   6. state wapas `agent-state` branch pe (encrypted commit), job band
+   5. jawab seedha Telegram pe (~3 second me)
+   6. har message ke baad state `agent-state` branch pe save
+   7. 330 minute baad job khud exit -> agla run turant shuru
 ```
 
 Na webhook, na public URL, na koi service jo 24x7 chale. GitHub ka runner hi
@@ -111,15 +112,16 @@ Warna job HTTP 409 pe fail hoga (error message me yahi hint aayega).
 
 ### 4. Test
 
-Telegram pe bot ko message karo. Actions -> "agent-turn" me run dikhega, aur
-~5 minute me jawab aa jaayega. Kuch na aaye to:
+Telegram pe bot ko message karo. Jawab kuch second me aana chahiye (run
+Actions -> "agent-turn" me chalta dikhega). Kuch na aaye to:
 
 - Actions -> run -> log dekho (`poll_start`, `update_handled`, `turn_ok`)
 - Run laal hai to upar `::error` line padho - wahi asli wajah batati hai
   (token reject, model key missing, state push fail).
 - `agent-state` branch me `telegram_offset` badh raha hai?
 - Pehla message karne wale ko owner bana? (`owner_bound` log line)
-- Manual run: Actions -> "agent-turn" -> Run workflow (5 minute wait nahi).
+- Poller chal raha hai? Actions -> "agent-turn" me ek run "in progress" hona
+  chahiye. Nahi hai to Run workflow dabao (ya 10 minute me cron khud le aayega).
 
 ## State kahan rehta hai
 
@@ -149,22 +151,26 @@ Supabase chahiye hi ho (purana setup, ya dispatcher fast path) to
 `SUPABASE_URL` + `SUPABASE_SERVICE_KEY` secrets daal do - code pehle Supabase
 dekhta hai, warna state file. `db/schema.sql` waisa hi hai.
 
-## Do cron sachchaiyan (padh lo)
+## Do sachchaiyan (padh lo)
 
-1. **Jawab ~5 minute me aata hai, kabhi 10-15 minute me.** GitHub ka cron
-   best-effort hai: minimum 5 minute, par busy time me run late start hota hai.
-   Turant jawab chahiye to neeche wala fast path lagao ya v1 chalao.
+1. **Jawab ~3 second me aata hai - jab tak poller chal raha hai.** Job ghanton
+   chalta hai (GitHub ka cap 6 ghante, hum 5.5 ghante pe khud rukte hain) aur
+   agla queued run turant shuru hota hai. Us switch ke waqt ~1-2 minute ka gap
+   hota hai (naya job: checkout + state restore), aur har ~5.5 ghante me ek
+   baar. Us gap me bheja message kho nahi jaata - Telegram use 24 ghante queue
+   me rakhta hai, bas jawab thoda late aata hai.
 2. **Public repo me GitHub scheduled workflows ko 60 din repo activity ke baad
    band kar deta hai.** Mahine me ek commit (ya README me chhota edit) usse
    zinda rakhta hai. Band ho jaaye to Actions tab se workflow dobara enable kar
    do - messages tab tak queue me nahi rukte, bas jawab nahi aayega.
 
-## Optional fast path: dispatcher (seconds instead of minutes)
+## Optional fast path: dispatcher (webhook se turant trigger)
 
 Repo me `dispatcher/` hai - ek chhoti service jo Telegram webhook leti hai,
 message Supabase ke `inbox` table me daalti hai, aur `repository_dispatch` se
-turant ek run trigger kar deti hai. Isse jawab 5 minute ki jagah seconds me
-aata hai.
+turant ek run trigger kar deti hai. Poller ke saath iska fayda kam hai (long
+poll bhi 25 second me message utha leta hai) - ye tab kaam aata hai jab turant
+dispatch chahiye.
 
 Ye **optional** hai, aur ab iske liye Supabase bhi chahiye (dispatcher `inbox`
 table me likhta hai, jo state file me nahi hai) - isliye default workflow se
@@ -194,7 +200,8 @@ isliye atka hua page 10-minute job limit nahi kha sakta.
 
 ## v2 ki honest limits
 
-- **Cold start + cron delay:** ~5 minute typical, 10-15 minute possible.
+- **Poller restart gap:** har ~5.5 ghante me ~1-2 minute, jab ek job khatam
+  hoke agla shuru hota hai.
 - **Har job ka ceiling 6 ghante** (GitHub platform limit). Hum
   `timeout-minutes: 10` rakhte hain, isliye kabhi paas nahi aate.
 - **File tools per-run hain.** `file_write` runner pe likhta hai, run khatam
@@ -325,7 +332,7 @@ sirf ek step chalta hai, taaki naya message purane task ke peeche na atke.
 python3 -m unittest discover -s tests -t . -v
 ```
 
-243 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
+253 tests, **koi network nahi, koi API key nahi** (model mock, Telegram aur
 state store nakli). Cover: memory, tool dispatch, workspace sandbox,
 confirmation gate, poora turn, allowlist, commands, config, Supabase client,
 state file (persist, upsert, prune, corrupt file), owner autobind, preflight,
@@ -350,17 +357,19 @@ agent/
   state.py          v2 state: JSON file (branch me encrypted) ya Supabase
   store.py          v2: conversations, memory, pending, bot_state
   jobs/preflight.py token / webhook / model key / state / owner - saaf errors
-  jobs/poll.py      v2 primary: getUpdates -> turn -> offset -> ek task step
+  jobs/daemon.py    v2 primary: long poll loop, har message ke baad state save
+  jobs/poll.py      ek-baar wala poll (debug ke liye, tests isse use karte hain)
   jobs/task.py      ek task ka ek step + progress message
   jobs/turn.py      v2: ek turn (poll aur dispatcher dono use karte hain)
   models/           base, gemini, openrouter, nvidia, mock
   tools/            base (registry + policy), webfetch, browser, browser_worker,
                     files, memory_tool, task_tool
+.github/scripts/save-state.sh  state ko encrypted commit karke branch pe push
 dispatcher/main.py  optional fast path: webhook -> repository_dispatch
 db/schema.sql       Supabase tables + RLS
 .github/workflows/agent-turn.yml
 deploy/             systemd units (v1 + dispatcher)
-tests/              243 tests
+tests/              253 tests
 install.sh          v1 one-command install
 Dockerfile          v1 container
 ```
